@@ -3,10 +3,8 @@ name: Tests
 # Checks the app in desktop/. It has read-only access and publishes nothing.
 
 on:
+  # All of them, because a merge waits for these checks.
   pull_request:
-    paths:
-      - 'desktop/**'
-      - '.github/workflows/ci.yml'
   push:
     branches: [main]
     paths:
@@ -32,8 +30,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # The first Mac has an Apple processor.
+        os: [windows-latest, ubuntu-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    # RuneDesk never ran on a Mac before these checks. Until they pass there, they hold up
+    # neither a merge nor a release. Then this line can go.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     # Without a cache, Windows needs about 45.
     timeout-minutes: 90
     steps:
@@ -54,8 +56,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             desktop/target
-          key: rust-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml') }}
-          restore-keys: rust-${{ runner.os }}-
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml') }}
+          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-
 
       # rustup installs the pinned toolchain from rust-toolchain.toml.
       - run: rustup show
@@ -97,6 +99,16 @@ jobs:
           # A renamed test would otherwise pass by not running at all.
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/keyring.log"
 
+      - name: Save a secret in the keychain
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        env:
+          TEST: the_system_store_keeps_a_long_key_across_restarts
+        run: |
+          cargo test --locked --test vault -- --ignored --exact "$TEST" \
+            | tee "$RUNNER_TEMP/keychain.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/keychain.log"
+
       # Its own server for this account, which only knows a key made for it.
       - name: Work with OpenSSH
         if: runner.os == 'Linux'
@@ -115,4 +127,10 @@ jobs:
           XDG_DATA_HOME: ${{ runner.temp }}/data
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a -s '-screen 0 1440x900x24' bash tests/smoke.sh target/debug/runedesk
+
+      - name: Open the window on a Mac
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: bash tests/smoke.sh target/debug/runedesk
+
       - run: cargo build --locked --release

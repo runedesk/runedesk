@@ -1,7 +1,6 @@
 name: Packages
 
-# Builds the installer and the packages, and tries each one on a new system, but not the app
-# for the Mac. For a tag, it collects them in a draft of a release. Nobody sees a draft, and
+# Builds the installer and the packages, and tries each one on a new system. For a tag, it collects them in a draft of a release. Nobody sees a draft, and
 # no copy of RuneDesk accepts one: a maintainer signs and publishes it. docs/building.md
 # says how.
 
@@ -15,6 +14,7 @@ on:
       - 'desktop/build.rs'
       - 'desktop/src/identity.rs'
       - 'desktop/tests/smoke.sh'
+      - 'desktop/tests/window.swift'
       - '.github/workflows/packages.yml'
 
 permissions:
@@ -163,7 +163,7 @@ jobs:
 
   macos:
     name: App for the Mac
-    # No Mac is needed to build it, and nothing here tries it on one.
+    # No Mac is needed to build it.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -217,6 +217,35 @@ jobs:
           path: desktop/target/packages/*.zip
           if-no-files-found: error
           retention-days: 3
+
+  try-mac:
+    name: Try the app on ${{ matrix.system }}
+    needs: macos
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first one has an Apple processor.
+        system: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    # The app for the Mac is an experiment. Until this passes, it does not hold up a release.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: packages
+      - run: bash desktop/packaging/macos/check.sh packages/*.zip "$RUNNER_TEMP/screen.png"
+      # For somebody to look at, also if it failed.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-${{ matrix.system }}
+          path: ${{ runner.temp }}/screen.png
+          retention-days: 14
 
   try:
     name: Try ${{ matrix.file }} on ${{ matrix.system }}
@@ -273,6 +302,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
+          # Not the pictures of the Macs.
+          pattern: '{windows,linux,macos}'
           path: packages
           merge-multiple: true
       - run: bash desktop/packaging/collect.sh packages

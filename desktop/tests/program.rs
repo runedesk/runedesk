@@ -15,6 +15,8 @@ fn run(folder: &Path, arguments: &[&str]) -> Output {
         .args(arguments)
         .env("LOCALAPPDATA", folder)
         .env("XDG_DATA_HOME", folder)
+        // Where a Mac keeps data depends on nothing else.
+        .env("HOME", folder)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -54,7 +56,13 @@ fn a_preview_recognizes_the_new_version_in_a_file_with_its_own_name() {
 #[test]
 fn a_second_start_leaves_everything_to_the_first() {
     let folder = tempfile::tempdir().unwrap();
-    let place = if cfg!(windows) { "RuneDesk" } else { "runedesk" };
+    let place = if cfg!(windows) {
+        "RuneDesk"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/runedesk"
+    } else {
+        "runedesk"
+    };
     let paths = AppPaths::at(folder.path().join(place).join("native"));
     paths.prepare().unwrap();
     let first = instance::start(&paths, &Front::default());

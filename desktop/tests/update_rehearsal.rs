@@ -287,6 +287,10 @@ const SCENES: &[Scene] = &[
 
 /// Plays every scene and reports like other tests do.
 fn direct(program: &Path) -> ExitCode {
+    if cfg!(target_os = "macos") {
+        println!("On a Mac, RuneDesk does not replace itself. There is nothing to rehearse.");
+        return ExitCode::SUCCESS;
+    }
     let mut failed = 0;
     for scene in SCENES {
         let result = std::panic::catch_unwind(|| scene.play(program));
