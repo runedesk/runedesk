@@ -8,6 +8,7 @@ pub mod tunnels;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -208,6 +209,8 @@ pub struct Server {
     pub seen: Arc<Mutex<Seen>>,
     pub disk: SharedDisk,
     pub tunnels: SharedTunnels,
+    /// How many bytes got to it over a slow line.
+    arrived: Arc<AtomicU64>,
     cable: watch::Sender<Cable>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -251,10 +254,13 @@ impl Server {
             scope.spawn(|| runtime.block_on(bind_two(pace.is_some()))).join().unwrap()
         });
         let ((outside, address), (inside, server_address)) = bound;
+        let arrived = Arc::<AtomicU64>::default();
+        let counter = arrived.clone();
         runtime.spawn(async move { acceptor.run_on_socket(config, &inside).await });
         runtime.spawn(async move {
             while let Ok((client, _)) = outside.accept().await {
                 let mut state = state.clone();
+                let counter = counter.clone();
                 tokio::spawn(async move {
                     let mut client = client;
                     let mut server = TcpStream::connect(server_address).await.unwrap();
@@ -266,7 +272,7 @@ impl Server {
                         let (from_client, mut to_client) = client.split();
                         let (mut from_server, to_server) = server.split();
                         let _ = tokio::try_join!(
-                            crawl(from_client, to_server, pace),
+                            crawl(from_client, to_server, pace, &counter),
                             tokio::io::copy(&mut from_server, &mut to_client),
                         );
                     };
@@ -278,7 +284,7 @@ impl Server {
                 });
             }
         });
-        Self { address, seen, disk, tunnels, cable, runtime: Some(runtime) }
+        Self { address, seen, disk, tunnels, arrived, cable, runtime: Some(runtime) }
     }
 
     /// Breaks every connection without a word. New ones work again.
@@ -291,6 +297,10 @@ impl Server {
     /// Lets nothing through any more, without a word to anyone.
     pub fn silence(&self) {
         self.cable.send(Cable::Silent).unwrap();
+    }
+
+    pub fn arrived(&self) -> u64 {
+        self.arrived.load(Ordering::Relaxed)
     }
 
     pub fn shells(&self) -> Vec<String> {
@@ -317,11 +327,12 @@ impl Drop for Server {
     }
 }
 
-/// Passes on only so many bytes a second.
+/// Passes on only so many bytes a second, and counts them.
 async fn crawl(
     mut from: impl AsyncRead + Unpin,
     mut to: impl AsyncWrite + Unpin,
     pace: u32,
+    arrived: &AtomicU64,
 ) -> std::io::Result<()> {
     let mut part = vec![0; 20_000];
     let mut due = Instant::now();
@@ -331,6 +342,7 @@ async fn crawl(
             return Ok(());
         }
         to.write_all(&part[..count]).await?;
+        arrived.fetch_add(count as u64, Ordering::Relaxed);
         // It catches up when a timer was late, but not after a break.
         let earliest = Instant::now() - Duration::from_millis(50);
         due = due.max(earliest) + Duration::from_secs(1) * count as u32 / pace;

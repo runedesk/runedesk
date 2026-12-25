@@ -506,20 +506,20 @@ fn keys_do_not_wait_behind_what_programs_send() {
     let sink = Service::sink();
     let window = 16 * 1024 * 1024;
     let options = Options { pace: Some(2_000_000), window, ..Options::default() };
-    let (_server, client, attempt) = open(options);
+    let (server, client, attempt) = open(options);
     let rule = rule(ForwardDirection::Local, &sink);
     run(&client, &attempt, &rule);
-    // The server would take a minute for what it allows them to send. The system
-    // holds some megabytes by itself, and those take a few seconds.
     for _ in 0..8 {
         let mut stream = TcpStream::connect(("127.0.0.1", rule.bind_port)).unwrap();
         std::thread::spawn(move || while stream.write_all(&[b'x'; 64 * 1024]).is_ok() {});
     }
     wait_for(&client, &attempt, &rule, &running(8));
     std::thread::sleep(Duration::from_secs(1));
-    let started = Instant::now();
+    let (before, started) = (server.arrived(), Instant::now());
     expect_shell(&client, &attempt, "still here");
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    // The server allows them to send 134 MB. The system holds some megabytes by itself.
+    let ahead = server.arrived() - before;
+    assert!(ahead < 20_000_000, "{ahead} bytes came first, in {:?}", started.elapsed());
 }
 
 #[test]
