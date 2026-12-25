@@ -1,0 +1,266 @@
+# How RuneDesk behaves, and why
+
+The decisions behind the app: what it does in the cases that are not obvious, and the reason. Paths are relative to [`desktop/`](../desktop). RuneDesk 0.1 is the version from before, which was made with Electron and shares no code with this one.
+
+## Sessions, terminal and settings
+
+- The list has the order that people give it, by dragging or with Alt and the arrow keys. **Recently used** in the filters sorts by last use instead. Filters do not show how many sessions they would find.
+- **Folders take the place of the groups.** Each group of an old profile becomes a folder with the same sessions in it. There is one level of them. They come first in the list, and the sessions without a folder come below.
+- A session gets into a folder by dragging it there, with **Move to folder** in its menu, or in its form. A folder is made with the arrow beside **New session**, with the right button on the list, from the search, or by entering a new name in the form of a session.
+- Dropping a session on a folder puts it at the end. Dropping it between two sessions puts it there, also in another folder. A closed folder stays closed. While someone drags a session out of a folder, a place to drop it appears for sessions without one.
+- **Folders have the order that people give them**, by dragging or with Alt and the arrow keys. A folder and what is in it move together. They start sorted by name, and a new one comes last.
+- **The button with the folder shows all sessions without folders**, as one list. RuneDesk remembers that. Each session names its folder there, and dragging changes the order but no folder. A new folder brings the folders back.
+- Right and Left open and close a folder, and Left on a session goes to its folder. With Alt and the arrow keys a session stays inside its folder. E renames a folder. RuneDesk remembers which folders are open.
+- Deleting a folder keeps its sessions. They stay in the list without a folder. RuneDesk asks first, except for an empty one.
+- A search, a filter or **Recently used** shows one list of sessions without folders, and then nothing can be dragged.
+- **The + behind the last tab** opens the same search as Ctrl+K from any screen. A terminal on this computer is its first line, so + and Enter open one.
+- **The right mouse button on a tab** offers Rename, Duplicate and Close. A double click renames too. The name is of that one tab, is not saved, and goes when the tab closes. A copy opens right behind its tab, with a connection of its own and a number in its name. The search has Duplicate too.
+- Messages wait while a menu is open, because they would cover it.
+- Only a connection that opened counts as used. A failed one does not move anything.
+- Deleting a session leaves its open tab alone. The question before it says so.
+- Not there any more: Duplicate for a saved session, opening the last tabs at launch, and the Live strip. The first two did nothing in RuneDesk 0.1, and the tabs do the job of the third.
+- Closing the window ends every session without a question, as in RuneDesk 0.1. Only a restart for an update asks first.
+- Input on a remote desktop counts as activity, so RuneDesk does not lock while someone works there.
+- **The terminal can have any installed font whose letters all have one width.** The list holds what is on this computer. Geist Mono comes with RuneDesk and is the default. The rest of the window always uses Geist.
+- A font from an old profile stays the choice even if it is not on this computer. The settings then say that Geist Mono takes its place. `monospace` was the default in RuneDesk 0.1 and becomes Geist Mono.
+- The symbols that prompts use come from `Symbols Nerd Font`, if that is installed. RuneDesk brings none.
+- A font that is installed while RuneDesk runs shows up after a restart.
+- **Each usual way to copy and paste works in the terminal:** Ctrl+C with a selection, Ctrl+V, both with Shift, Ctrl+Insert, Shift+Insert, the right button, and on Linux the middle button. All of them ask before they paste several lines.
+- **A click opens a link**, as in RuneDesk 0.1, also in programs that use the mouse, such as tmux. Such a program does not hear of that click, because on a server it has no browser to open the link in. It does hear of a drag that starts on a link. If the text does not say where the link leads, a label does.
+- An address that fills a line to its end goes on in the next one. Programs that draw the whole window break long addresses themselves. So a line that ends exactly at the edge with an address takes the first word of the next line along.
+- Two quick changes to the settings or to a star are both kept. Each one says only what it changes.
+- About says in which folder RuneDesk keeps everything.
+- Screen readers hear the small explanations under a switch too.
+
+## Files
+
+- An SSH tab opens the files only when someone asks for them, on the connection it already has. If the server refuses them, the terminal goes on.
+- An SFTP tab asks for the files and nothing else: no terminal, no shell, no startup command.
+- A session with SFTP turned off has no Files button.
+- Folders come first, then names without regard to case.
+- Names do not have to be UTF-8. Whatever cannot be shown, or would hide something, is spelled out, such as `\xe9` or `\u{202e}`. Everything works on the real bytes.
+- A list stops after 100,000 entries and says so. An open text stops after 256 KiB or 10,000 lines.
+- A typed path can start with `~`, and is otherwise relative to the folder on the screen.
+- A new name cannot contain a slash, so renaming never moves a file.
+- Double-click and Enter open a folder or the text of a file. A link does what its target does. Deleting a link removes the link.
+- The text of a file can be changed and saved, with the button or with Ctrl+S. RuneDesk writes into the file itself, so it keeps its owner, permissions and links. Line ends and a byte order mark stay the way they were.
+- A text that is longer than RuneDesk shows, or that is not in UTF-8, can only be read. Saving it would lose something.
+- RuneDesk only saves if the file still has in it what it had when it was opened. Otherwise it asks. Something else can still write to the file in the moment between that look and the saving, because SFTP cannot lock files.
+- Closing a text with changes asks first. Closing the window of RuneDesk does too, and so does a restart for a new version. If the connection is lost, the text waits until the session is connected again. RuneDesk does not keep it if the tab or RuneDesk is closed before that.
+- Deleting removes a file or an empty folder, never the content of a folder.
+- A download goes into a temporary file next to the chosen one and takes its place when it is complete. If it replaces a file, only those who could use that file can use the new one. An upload of a new file works the same way, under a name that ends in `.part`.
+- An upload never replaces a file unasked. The question waits in the row of that upload and never takes the keyboard, because the server decides when it comes.
+- An upload over an existing file writes into that file. It keeps its owner, permissions and links that way. If the upload stops halfway, RuneDesk says that the file is incomplete.
+- Closing a tab stops its transfers and gives the server three seconds to remove what is unfinished. If the connection is lost or the server is slower than that, a `.part` file can stay behind there.
+- After a reconnect the files are where they were. If the session has another host, port, user or credential by then, they start again in the first folder.
+- **Follow the terminal** is on in every new tab. Where nobody can tell which folder the shell is in, the switch turns itself off without a word. Someone who turns it on there reads why it does not work.
+- It works with any shell on a Linux server. RuneDesk asks `/proc` which folder the shell is in, on a channel of its own and at most twice a second. It only does so after the shell has printed something, and while somebody sees the files. Nothing is typed into the shell to find out. The switch is right above the files.
+- It works both ways. When someone goes to another folder in the files, RuneDesk types ` cd '…'` and Enter into the shell. Many shells keep a command out of their history if it starts with a space.
+- Before that, RuneDesk asks the server whether the shell waits for a command: a shell without a script has to have the keyboard, and it has to read single keys, as shells do while someone edits a line. So nothing gets into an editor, another program or a script that asks for something. The files then go alone, and say why.
+- It also leaves a command alone that is not finished, because the folder would become a part of it. That is so if something was typed since the last Enter or Ctrl+C, also while another program still ran, if a backslash comes before Enter, or if the shell shows that it wants more: with `>`, with `quote>` and the like in zsh, or with nothing at all in fish. What a program such as `less` got does not count if the shell shows the same prompt after it as before it.
+- Some cases remain. A function of the shell itself that waits for a single key looks like a prompt. If someone changed what their shell shows when it wants more, only the backslash tells. A prompt that is nothing but `>` counts as such a question once someone has typed. A shell that leaves its terminal alone at the prompt, such as `dash` or `tcsh`, never comes along. Those that do are bash, zsh, fish and the `ash` of BusyBox. A folder with a backslash or a control character in its name is not typed.
+- A shell that runs inside the shell counts. While another program runs, the files stay where they are. That includes tmux, screen, `ssh` to another computer, and a shell of another user, such as `sudo -i`.
+- Where a server does not tell, for example because it is not Linux, the folder comes from what the shell reports with OSC 7. If it reports nothing either, RuneDesk offers a line for `~/.bashrc` to copy. The next point is only about such servers.
+- A report that comes before anything is typed tells RuneDesk what the server calls itself. If the first one comes later, the shell could be on any computer by then, so RuneDesk does not follow it. Someone who turns the switch on there sees the name in the report, and can say that it is the right one. Reports with another name are ignored. The shell does not come along there, because such reports do not say whether it waits for a command.
+- Not there yet: selecting several files, and copying whole folders.
+
+## Forwarding and statistics
+
+- The files and the forwards share one drawer beside the terminal. It shows one of them at a time. In a split it belongs to the half in front, and its title says which half that is.
+- A forward is saved with its session and does nothing until someone starts it. It runs on that one connection. The same session in another tab or half knows nothing of it.
+- Imported forwards are kept, and do not start either. RuneDesk 0.1 stored them but never read them.
+- After a reconnect nothing starts by itself, because a forward opens a port. RuneDesk says how many stopped.
+- When the shell ends, the connection ends, and its forwards and statistics with it. So exiting the shell also closes the forwards. RuneDesk does not wait for them.
+- A forward listens on `127.0.0.1` unless someone enters another IP address. Anything else is refused, also in an imported forward, because a server may take `*` or a name for all of its addresses. An address that other computers can reach gets a warning, in the form and in the list.
+- A local forward does not start on a port that another program has at `0.0.0.0` or `::`. Windows would allow it and send the connections of that program to the forward.
+- A local forward leads to what the server can reach, and the server looks up the name. A remote forward leads to what this computer can reach.
+- Stopping a forward closes the connections that go through it. One that is still starting can be stopped too. If the server refuses to stop listening, RuneDesk says so.
+- When one side of a connection through a forward is gone, the other side is closed as well.
+- Programs that send a lot through a forward wait for the line to the server, so keys typed in the terminal do not have to.
+- A forward that runs cannot be changed or deleted there. If that happens in another tab, the running one goes on as it was started. The list says so if it was changed. A deleted one stays in the list until it stops.
+- Agent forwarding and X11 forwarding are not there. RuneDesk refuses every channel that a server opens without being asked. The old switches are kept in the library and do nothing.
+- Statistics are in a bar below the terminal, as in RuneDesk 0.1: rings for CPU, memory and disk, then the network, the uptime and the system. In a split they are about the half in front. A click on the bar shows charts above it, in every tab. Nothing opens because the pointer passes by, because that changes the size of the terminal.
+- They are collected once a second, on a channel of their own and only while the terminal is on the screen. Pauses are gaps in the charts. The last 300 samples are kept until the connection ends.
+- **Show how busy a server is**, in the settings of the terminal, turns the bar off. Then RuneDesk opens no other channel by itself. That helps with devices that allow only one.
+- They need Linux on the server, with `sh` and `/proc`. The disk also needs `df`. What is missing is a dash. If nothing comes, the bar says why and offers another try. A server that sends more than one answer to a question has to wait with the rest.
+- The first sample has no CPU load and no network rate, because both compare two samples.
+
+## Remote desktop
+
+- RuneDesk speaks the protocol itself, with IronRDP and on both systems. No password is ever an argument for another program.
+- The connection is always encrypted with TLS. Network level authentication is used wherever the server offers it. A server that only knows the old encryption of RDP itself is refused.
+- A certificate that this computer does not trust by itself needs a person, who compares its SHA-256 fingerprint. The answer counts once or from now on, for that address. The password is only sent after that. Another certificate than the trusted one is a warning.
+- Farms and connection brokers send people on to another computer. RuneDesk does not follow, because nobody has said that they trust that computer. The session ends with its name, so that it can get a session of its own.
+- **Ignore certificate warnings** from RuneDesk 0.1 is kept in the library and does nothing.
+- A password is asked for before the connection starts, and again if the server refuses it. A new one is saved only after the server has let someone in with it. It is not saved when someone had to type on the desktop before that, because the password may have been wrong.
+- `CORP\ana` is the account `ana` of `CORP`, unless the session has a domain of its own.
+- The server has 25 seconds to show something. Time that people take to answer does not count. The desktop appears with its first picture, not before.
+- A desktop fills its tab in real pixels and follows it a quarter of a second after the last change. Widths are even, and sides stay between 200 and 8192 pixels. A session can have a fixed size instead, which is made smaller to fit and never larger.
+- Some servers cannot change the size of a desktop. The first change then connects again, which takes about ten seconds. After that, RuneDesk stops asking such a server, draws the desktop smaller if necessary and turns off the buttons that make everything larger.
+- Everything on the desktop is as large as in the window of RuneDesk: 150% there is 150% here. RuneDesk 0.1 guessed that from the height of the pane. The buttons in the toolbar go from 100% to 500% and count until the tab closes.
+- While a desktop has the keyboard, it gets every key, also Ctrl+W, Ctrl+K, Ctrl+Tab and F11. These stay here: Ctrl+Alt+Home goes to the buttons above the desktop, Ctrl+Alt+Enter switches full screen, and Ctrl+Alt+End sends Ctrl+Alt+Del.
+- In full screen the tabs and the toolbar stay visible, so there is always a button to leave it.
+- When the keyboard goes somewhere else, such as a menu, another tab or another window, RuneDesk releases every key over there. The session goes on.
+- Keys are sent as places on the keyboard, and the server is told which layout is in use here. On Linux RuneDesk cannot tell, and the server uses its own.
+- On Windows, a desktop with the keyboard also gets the keys on which Windows acts itself: the Windows key, Ctrl+Esc, Ctrl+Shift+Esc, Alt+F4 and Alt+Space. In full screen it gets Alt+Tab and Alt+Esc too. In a window, those two lead to another window here. RuneDesk 0.1 took the Windows key even while something else had the keyboard.
+- That needs a hook, for which every key on this computer waits. It is only there while a desktop has the keyboard, and it has a thread of its own, so a busy window never holds up a key. Windows keeps Ctrl+Alt+Del and Windows+L for itself in any case.
+- While the hook is there, all keys for the desktop come from it, not only the ones above. The window would deliver the others later, so F4 could overtake its Alt. It also passes on the Ctrl that Windows makes up for AltGr, which would turn letters into shortcuts over there. If Windows takes the hook away, the window helps out until there is a new one.
+- RuneDesk does not listen to keyboards and mice as devices, which winit would do by itself. It is known to keep Windows from calling a hook for keys to our own window.
+- A shortcut that another program has reserved for itself works here and is sent as well, because Windows does not say that it is reserved.
+- Someone who holds Alt since before the desktop had the keyboard is still busy here, so Alt+Tab leads on to the next window.
+- On Linux, the system here keeps all of these keys. The Windows key is never sent from the keyboard there, because it would open a menu on both sides.
+- The button with the keyboard sends Ctrl+Alt+Del, the Windows key, Alt+Tab and Alt+F4 on both systems.
+- When someone leaves a desktop with Alt or the Windows key down, as with Alt+Tab, RuneDesk presses Ctrl over there before it lets go. Otherwise a menu would open there each time.
+- A Ctrl, Alt or Shift that was already down when the desktop got the keyboard does not count over there.
+- Caps Lock and Num Lock are brought in line whenever a desktop gets the keyboard. On Linux this does not happen.
+- Text and pictures that are copied on one side can be pasted on the other, unless the session says otherwise. The server hears of what is copied here when its desktop gets the keyboard, and only then. That includes a password that somebody copied from the vault. If the clipboard here is empty by then, or holds something else, the server hears that too and nobody can paste the old thing any more. What is copied over there goes to the clipboard here only while somebody uses the desktop, or has just left it.
+- What is both text and a picture, such as cells of a table, goes across as text. Transparent parts of a picture become white over there.
+- Formatted text arrives without its formatting. Files do not go across. For those there is the shared folder.
+- A text or a picture of more than 128 MB ends the session. A few bytes that claim to be a larger picture are ignored. The session also ends with a message of more than 16 MB about sound or 512 MB about the shared folder, so that a server cannot fill the memory. The second one is that large because Windows sends whatever a program saves with one call as one message. One way is still open: IronRDP has no limit for the channel that changes the size of the desktop. A server that somebody trusts could make RuneDesk keep up to 4 GB there.
+- **Windows Server 2025 sometimes mixes up the order of two messages while a session starts**, about one time in a hundred. The encryption notices that and refuses the rest. RuneDesk silently tries once more then.
+- The sound of a desktop comes out here if the session says so. Otherwise the desktop is silent.
+- A session can share one folder with the server, as `\\tsclient\Shared`. The server can read, change and delete everything in it, and the folder itself. It cannot get out of it, not through links either. The folder has to be on a disk of this computer, and may itself be behind a link. If it is gone, the session does not open and says so.
+- RuneDesk 0.1 shared every drive together with the clipboard, or the home folder on Linux. An imported session shares no folder, and the clipboard option has nothing to do with folders any more.
+- The name that the server gets for this computer is always `RuneDesk`.
+- When a session ends, its last picture goes away and the reason that the server gave is shown. Nothing connects again by itself, although RuneDesk 0.1 had an option for that, which did nothing.
+- If RuneDesk cannot show a desktop, someone can open it in another program, from the menu of the session or after an attempt that failed. That is Remote Desktop Connection on Windows and the SDL client of FreeRDP on Linux, because `xfreerdp` asks for the password in a terminal. The program gets the address and nothing else. It asks for the account and the password itself, and it has its own trusted certificates. RuneDesk writes no `.rdp` file, but that program may remember the address. On Windows, RuneDesk only starts the one in the folder of Windows itself.
+- If the variable `SSLKEYLOGFILE` is set, the TLS library writes the keys of a connection to that file, as browsers do.
+
+What works, and how that is known. The test server is the one from the IronRDP project, on loopback. The real Windows is Windows Server 2025 in a disposable virtual machine. `tests/windows.rs` connects to it from Windows 11 and from Ubuntu 22.04, and the window has run on it, with a remote desktop to that same machine. Both only run by hand, because CI has no such machine.
+
+| Capability | State | Windows | Linux |
+| --- | --- | --- | --- |
+| First picture, updates, reasons for the end | works, also with a real Windows | `tests/rdp_lifecycle.rs`, `tests/windows.rs` | the same tests, those without a real Windows in CI |
+| Trust, sign-in, wrong password | works, also with a real Windows | `tests/rdp_lifecycle.rs`, `tests/windows.rs` | the same tests, those without a real Windows in CI |
+| Size and scale | works, also with a real Windows. It draws everything larger at 150%, without connecting again | `tests/rdp_lifecycle.rs`, `tests/ui_desktop.rs`, `tests/windows.rs` | the same tests, those without a real Windows in CI |
+| Keys and mouse | works, also with a real Windows | `tests/ui_desktop.rs`, `tests/windows.rs`. By hand in the window: typing, dragging a window | the same tests, those without a real Windows in CI |
+| Windows key, Alt+Tab, Alt+F4 from the keyboard | works, also with a real Windows. In tests that press real keys, eight of eight runs passed there. By hand, Alt+F4 closed the program over there and not RuneDesk | `tests/real_keyboard.rs`, `src/platform/keyboard.rs`, `src/platform/keyboard/hook.rs`, `tests/ui_desktop.rs` | **missing**: the system here takes them |
+| Ctrl+Alt+Del, Windows key, Alt+Tab, Alt+F4 from a menu | works, also with a real Windows, except that nobody has tried Alt+F4 from the menu there | `tests/ui_desktop.rs`, by hand in the window | the same tests in CI |
+| Farms and connection brokers | **missing**. The session ends with the name of the other computer | `tests/rdp_lifecycle.rs` | the same tests in CI |
+| 16 bits per pixel | works with the test server. Kept from old sessions, not offered in the editor | `tests/rdp_lifecycle.rs` | the same tests in CI |
+| Text on the clipboard | works, also with a real Windows and the real clipboard here. Up to 0.2.1, the window never passed on what was copied here | `tests/rdp_lifecycle.rs`, `tests/ui_desktop.rs`, `tests/windows.rs`, by hand in the window | the same tests, those without a real Windows in CI |
+| Pictures on the clipboard | works, also with a real Windows, into Paint and back. On Wayland it depends on the desktop there whether RuneDesk may see pictures | `src/rdp/picture.rs`, `tests/rdp_lifecycle.rs`, `tests/ui_desktop.rs`, `tests/windows.rs`, by hand in the window | the same tests, those without a real Windows in CI |
+| Formatted text and files on the clipboard | **missing**. Text arrives without its formatting. Files need the shared folder | - | - |
+| Sound | the test server hears that its sound was played. The tests play silence, so nobody has listened yet | `tests/rdp_lifecycle.rs` | the same tests in CI |
+| Microphone | **missing**, as in RuneDesk 0.1 | - | - |
+| One shared folder | works, also with a real Windows, with files of 20 MB in one piece | `tests/rdp_lifecycle.rs`, `tests/windows.rs` | the same tests, those without a real Windows in CI |
+| Printers, smart cards, USB | **missing**, as in RuneDesk 0.1 | - | - |
+| Several monitors, full screen from the start | **missing**. The options did nothing in RuneDesk 0.1. They are kept in the library | - | - |
+| Opening the desktop in another program | works on a real Windows, where Remote Desktop Connection asks for the account itself. Nobody has started FreeRDP with it yet | `tests/ui_desktop.rs`, `src/platform/viewer.rs` | the same tests in CI |
+
+## Packages
+
+- The app is called **RuneDesk**, and its program and files `runedesk-app`. The installer of RuneDesk 0.1 ends every process called `RuneDesk.exe` and empties the folder of that name, and its package for Linux is called `runedesk`. So this one has a folder, a package and an uninstaller of its own. The name lives in `src/identity.rs`, and the files in `packaging/` use the same.
+- While RuneDesk 0.1 is there on Windows, the shortcuts are called **RuneDesk (new)**. The old app has `RuneDesk`, and takes that along when someone removes it. The next version after that gets the plain name.
+- The previews of 0.2.0 were called `runedesk-preview`. The installer, the packages for Linux and the updater take their place, and the library stays where it is.
+- Removing a package leaves the library and the saved secrets alone.
+- The installer for Windows is for one account and needs no administrator. If RuneDesk is open, the installer asks the person to close it, because their sessions would end otherwise.
+- On Windows the program needs nothing else, not even the C runtime from Microsoft. The portable version is that same program in an archive, with a small file that says so. It uses the same library as an installed one.
+- **The N editions of Windows lack Media Foundation** until somebody adds it. RuneDesk loads that library at its first use. Without it, remote desktops do without H.264, as on Linux.
+- The program for Windows does not hold the paths of the computer that built it, because the name of an account would be in them.
+- On Linux the packages need glibc 2.35, so Ubuntu 22.04, Debian 12, Fedora 36 or something newer. They ask the package manager for the libraries that the window needs.
+- An AppImage cannot install the polkit policy. So the system cannot say who is there, as with every portable copy. Only a passkey or a security key can unlock RuneDesk then.
+- If RuneDesk cannot start, it says why in a window of its own.
+- The packages are not signed for the system, because the certificates cost money. Windows warns before it runs the installer. A Mac refuses to open the app until someone allows it in the system settings, under Privacy & Security.
+- For the Mac there is one app for both processors, from macOS 11 on, in an archive.
+
+## New versions
+
+- RuneDesk looks for a new version when it starts and then once a day, and downloads it. Settings can turn that off, and have a button to look right away. GitHub sees the IP address and the version of RuneDesk, which the settings say.
+- **Then it asks for a restart**, in a message that stays until someone closes it. Nothing is installed without that click. If sessions are open, RuneDesk asks once more. A session form with changes in it comes first.
+- Whoever does not restart is asked again at the next start. The download is still there then.
+- It does not install anything when it closes. The updater would open RuneDesk again right after someone closed it.
+- A look or a download that fails says why in the settings, and can be repeated there.
+- RuneDesk only accepts what the maintainer has signed. A version without that signature is not even announced. See [Publishing a release](building.md#publishing-a-release).
+- It can replace a copy from the Windows installer, a portable copy whose folder is still whole, and an AppImage in a folder of the person.
+- **Every other copy gets advice instead.** A package has to be replaced with the same kind of package: there is no package repository yet, so a command such as `apt upgrade` would find nothing. A Mac only lets a program replace itself if Apple knows who made it.
+- The version from before comes back if the new one ends, or does not show the library within a minute. That includes a new version that cannot open the library. RuneDesk then says why, in a message that stays until someone closes it.
+- Before a new version changes the format of the library, it makes a backup. If someone goes back to an older version, that one offers the backups it can read, and keeps the newer library under another name. What was changed since is only in the newer one.
+- A preview takes the highest version on the release page. Every other version only looks at the latest one there.
+- About shows the version, and the commit if GitHub built it.
+- After an update, a hidden folder beside the program keeps the version from before until the next one. The uninstaller for Windows removes it.
+- The updater is `fastframe-update`. `tests/update_rehearsal.rs` plays whole updates with real processes, a feed on the same computer and a made-up key, but without a window and with a stand-in for the installer.
+
+## Moving from RuneDesk 0.1
+
+- **People get the new app themselves.** The old one never offers it, because its updater would run a foreign installer without asking. It only says that there is a new one. Both can be installed at the same time.
+- **The first start offers to import what is there.** It only reads the old file. Saved passwords and keys do not come along, so RuneDesk asks for each one when it first needs it.
+- **Going back is possible, but nothing goes back with it.** RuneDesk 0.1 still has everything from the day of the import. It does not get what someone changed, added or saved in the new app since, secrets included. The welcome screen says so. The other way round is the same: a library that already has sessions takes no second import.
+- **Removing the old app** leaves its data where it is, and the new app alone.
+
+## One running copy, and internal errors
+
+- **Starting RuneDesk again shows the window that is open**, also when it is minimized. That start never opens the library. There is one copy for each data folder, so RuneDesk 0.1 and the new app can run side by side. On Wayland no app may come to the front by itself, so the system only marks the window.
+- If the first copy is closing, the new start waits up to six seconds for it and then opens a window of its own.
+- **An error inside one connection ends that connection.** Its tab says so and can connect again. Everything else goes on.
+- **An error while saving** saves nothing halfway. RuneDesk says that it happened and shows what is saved. What is locked stays locked.
+- **An error in the window itself** closes RuneDesk. It ends the connections as usual and says why it closes.
+- Each of these errors adds a line to `crashes.txt` in the data folder: the time, the version and the place in the source. The message is left out, because it could hold a host name or worse. Nothing is sent anywhere.
+- There is no log of connections. RuneDesk 0.1 wrote host names into one that no screen mentioned. Here the tab says what went wrong.
+- `tests/program.rs` starts two real processes. On a real Windows, a second start brought the minimized window back.
+
+## A terminal on this computer
+
+- **Local terminal** is the first line behind the + in the tabs. The search finds it too. Each one opens in a tab of its own, and nothing is saved.
+- On Windows it starts PowerShell 7, or Windows PowerShell if that is not installed. On Linux it starts the shell of the account.
+- For another program there is the protocol **Local** in the form of a session. **Program** there takes a program or a whole command line, such as `wsl -d Debian`. It is then a session like any other, with a folder and a star.
+- It starts in the home folder, with the rights that RuneDesk has.
+- The end of the shell leaves its output in the tab, with **Start again**. Closing the tab ends the shell.
+- It has no files, forwards or statistics, because there is no server.
+- RuneDesk 0.1 has no such sessions, so a file from it that holds one is refused like any other unknown protocol.
+- Tests start a real shell on Windows and on Linux. On a Mac nobody has tried it.
+
+## SSH keys on a security key
+
+- A key file that `ssh-keygen -t ed25519-sk` or `-t ecdsa-sk` made works like any other, as the key file of a session or as the key in a shared login. The file only says where the key is. The device signs.
+- The server is asked first whether it knows the key, so nobody touches a device for nothing.
+- Keys made with `-O verify-required` also need the PIN of the device or a fingerprint. RuneDesk never saves a PIN.
+- On Windows the system shows its own dialog, through `webauthn.dll`. On Linux RuneDesk talks to the device itself, over `hidraw`. The user needs access to it, which systemd grants by default to whoever sits at the computer.
+- Not supported: making such keys, devices that only speak the older U2F on Linux, and signing without a touch.
+- Never tried with a real device. The tests use one made of software, checked against python-fido2.
+
+## One lock for the whole app
+
+There is one lock for everything, and no separate vault with a lock of its own.
+
+- **Lock RuneDesk** in the settings is off until someone turns it on. That needs someone to be verified, and so does turning it off.
+- While it is on, RuneDesk asks as soon as it opens. Before someone is verified it shows no session and gives out no secret. A question that is canceled stays canceled until someone presses Unlock.
+- It also locks with the Lock button, from the search, and after 5 to 60 minutes without input. "Only when RuneDesk opens" turns the last one off.
+- A lock hides everything, and open connections go on. A connection that needs a saved secret waits until someone unlocks RuneDesk.
+- Windows Hello, polkit, a passkey or a security key can unlock it. If none of them could, RuneDesk does not lock and cannot be told to.
+- It is a gate and not encryption. Whoever can read the files of the account can read the library, but not the secrets, which DPAPI or the Secret Service protects.
+- **Saved logins that several sessions share** are in the settings, under Shared logins. The form of a session can add and change them too. There is no search for them any more, and what searches for sessions does not find them.
+
+## A passkey or security key
+
+- Settings can add passkeys and security keys. Any of them can then unlock RuneDesk, reveal a secret, and turn off the check before each reveal, just like Windows Hello or polkit.
+- A PIN or a fingerprint is always required. A touch alone is not enough.
+- With a key, RuneDesk can also be locked where the system cannot verify anyone, such as a portable copy on Linux without the polkit action. That key cannot be removed while nothing else could unlock it.
+- It is a gate, as Windows Hello is. The key encrypts nothing: secrets stay protected by DPAPI or the Secret Service.
+- Adding and removing keys needs someone to be verified.
+- Adding the first key needs no check where the system cannot verify anyone. A prompt that fails once, such as a busy Windows Hello, does not count as that.
+- If the only key is lost and the system cannot verify anyone or its prompt does not work, **Forget all secrets** gets someone back in. It deletes every saved secret and passkey, ends all sessions and turns the lock off. Sessions, shared logins without their secrets, trusted servers and settings stay in the list.
+- The library keeps the public key, a name and the identifier of each key, in the table `passkeys`.
+- Never tried with a real device or a real Windows dialog.
+
+## RuneDesk on a Mac
+
+The same program is built for the Mac as well. **Nobody has opened it on one yet**, so it is an experiment.
+
+- Saved secrets are in the login keychain. macOS asks for consent after each new version, because without a certificate it takes every version for another program.
+- Touch ID or the password of the account verifies people.
+- Command takes the place of Ctrl in every shortcut that has Ctrl alone. In a terminal, Ctrl belongs to the program, and Option types characters such as @. It does not put an escape in front of them.
+- On a remote desktop, what is pressed together with Command stays on the Mac.
+- A terminal on the Mac is a login shell, so it finds what Homebrew installed. FreeRDP is looked for there too.
+- Missing: passkeys and security keys, and new versions that install themselves.
+
+## What nobody has proven yet
+
+The tests use the real interface without a window, real servers on the same computer, and invented data. These need people or devices that the tests do not have:
+
+- **On Windows:** Windows Hello, a real passkey and a real security key, the sound of a remote desktop, and moving the window to a monitor with another scale.
+- **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
+- **On a Mac:** whether the app opens at all, on both processors, and then everything else.
+- A screen reader, and hours of use without a break.
+
+Reports about any of these are very welcome, also when it simply works.

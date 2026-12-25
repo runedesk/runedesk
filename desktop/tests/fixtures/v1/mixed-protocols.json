@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "sessions": [
+    {
+      "name": "lab",
+      "protocol": "RDP",
+      "host": "lab.example",
+      "port": 3389,
+      "username": "dev",
+      "authMethod": "password",
+      "group": "Lab",
+      "tags": ["windows", "gpu"],
+      "notes": "Synthetic RDP profile.\nSecond line.",
+      "favorite": false,
+      "sshOptions": { "agentForward": true, "sftpEnabled": true },
+      "rdpOptions": {
+        "screen": "1920x1080",
+        "fullscreen": true,
+        "multimon": true,
+        "colorDepth": 24,
+        "clipboard": true,
+        "audio": false,
+        "ignoreCert": true,
+        "domain": "EXAMPLE",
+        "reconnect": true
+      },
+      "id": "01J0000000000000000MXDRDP1",
+      "createdAt": 1717203600000,
+      "updatedAt": 1717290000123,
+      "lastUsedAt": 1717290000123
+    },
+    {
+      "name": "build",
+      "protocol": "SSH",
+      "host": "build.example",
+      "port": 2222,
+      "username": "dev",
+      "authMethod": "key",
+      "group": "Servers",
+      "tags": ["ci", "linux"],
+      "favorite": true,
+      "sshOptions": {
+        "agentForward": true,
+        "sftpEnabled": true,
+        "x11Forward": true,
+        "keyPath": "~/.ssh/id_ed25519_fixture",
+        "startupCommand": "tmux new -As main",
+        "terminalProfile": "default",
+        "portForwards": [
+          {
+            "type": "local",
+            "bindAddress": "127.0.0.1",
+            "bindPort": 15432,
+            "destHost": "db.example",
+            "destPort": 5432
+          }
+        ]
+      },
+      "rdpOptions": {
+        "screen": "fit",
+        "fullscreen": true,
+        "multimon": true,
+        "clipboard": true,
+        "reconnect": true
+      },
+      "id": "01J0000000000000000MXDSSH1",
+      "createdAt": 1717200000000,
+      "updatedAt": 1717376400000,
+      "lastUsedAt": 1717376400000
+    },
+    {
+      "name": "nas",
+      "protocol": "SFTP",
+      "host": "192.0.2.25",
+      "port": 22,
+      "username": "dev",
+      "authMethod": "password",
+      "group": "Servers",
+      "tags": [],
+      "favorite": false,
+      "sshOptions": { "agentForward": false, "sftpEnabled": true },
+      "id": "01J0000000000000000MXDSFT1",
+      "createdAt": 1717207200000,
+      "updatedAt": 1717207200000
+    },
+    {
+      "name": "búnker 東京",
+      "protocol": "SSH",
+      "host": "2001:db8::25",
+      "port": 22,
+      "username": "运维",
+      "authMethod": "password",
+      "tags": ["ünïcode"],
+      "favorite": false,
+      "id": "01J0000000000000000MXDSSH2",
+      "createdAt": 1717210800000,
+      "updatedAt": 1717210800000
+    }
+  ],
+  "credentials": [],
+  "settings": {
+    "accent": "ember",
+    "theme": "system",
+    "autoLockMinutes": 30,
+    "requireOSAuth": false,
+    "terminalFont": "Cascadia Mono",
+    "terminalFontSize": 15,
+    "copyOnSelect": false,
+    "pasteNewlineConfirm": false
+  },
+  "vault": {
+    "session:01J0000000000000000MXDRDP1:password": "aW5lcnQtZml4dHVyZS1wbGFjZWhvbGRlcg==",
+    "session:01J0000000000000000MXDSSH1:passphrase": "aW5lcnQtZml4dHVyZS1wbGFjZWhvbGRlcg=="
+  }
+}

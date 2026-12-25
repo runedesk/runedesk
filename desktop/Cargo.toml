@@ -1,0 +1,187 @@
+[package]
+name = "runedesk"
+version = "0.2.3"
+edition = "2024"
+rust-version = "1.99"
+description = "Remote sessions, simplified."
+license = "Apache-2.0"
+repository = "https://github.com/runedesk/runedesk"
+publish = false
+
+[dependencies]
+# The PIN of a security key travels to it encrypted.
+aes = "0.9"
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+base64 = "0.22"
+bytes = "1"
+cbc = { version = "0.2", features = ["alloc"] }
+ciborium = "0.2"
+# Without `clipboard` and `links`, copying and opening links silently do nothing.
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "glow",
+    "links",
+    "wayland",
+    "x11",
+] }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", default-features = false }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["reqwest"] }
+fontdb = "0.24"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hmac = "0.13"
+# Pictures on the clipboard of a remote desktop.
+image = { version = "0.25", default-features = false, features = ["bmp"] }
+# `sound` would need CMake, and the other features bring in more than a desktop.
+ironrdp-client = { version = "=0.3.0", default-features = false, features = [
+    "clipboard",
+    "rdpdr",
+    "rustls",
+] }
+ironrdp-cliprdr = "0.10"
+ironrdp-connector = "0.14"
+ironrdp-core = "0.3"
+ironrdp-graphics = "0.12"
+ironrdp-input = "0.10"
+ironrdp-pdu = "0.12"
+ironrdp-propertyset = "0.1"
+ironrdp-rdpdr = "0.10"
+ironrdp-rdpdr-native = "0.10"
+ironrdp-rdpsnd = "0.12"
+# Its default features need CMake to build another codec.
+ironrdp-rdpsnd-native = { version = "0.10", default-features = false }
+ironrdp-session = "0.15"
+ironrdp-svc = "0.11"
+# Shows when files changed in the time zone of this computer.
+jiff = { version = "1", default-features = false, features = [
+    "std",
+    "tz-system",
+    "tzdb-bundle-platform",
+    "tzdb-zoneinfo",
+] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "getrandom"] }
+parking_lot = "0.12"
+# Not used directly. Reads keys that `ssh-keygen -m PKCS8` encrypts on Windows.
+pkcs5 = { version = "0.8", features = ["sha1-insecure"] }
+# Waits for a terminal on this computer. The version that alacritty_terminal uses.
+polling = "3"
+raw-window-handle = "0.6"
+# Asks GitHub for new versions, with the certificates and the proxy of the system.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
+rfd = "0.18"
+# `ring` builds without NASM and CMake. Listing features keeps the default backend out.
+russh = { version = "=0.67.1", default-features = false, features = [
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "flate2",
+    "hash-sha1",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-encryption",
+    "key-rsa",
+    "ring",
+] }
+# Without `raw-string`, names that are not UTF-8 would be damaged on the way.
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
+# Checks what a passkey signed.
+ring = "0.17"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+sha2 = "0.11"
+smallvec = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+ulid = "1"
+# The version that eframe uses. Only its window events have scan codes.
+winit = { version = "0.30", default-features = false }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+socket2 = "0.6"
+windows = { version = "0.62", features = [
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WindowsWebServices",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-future = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The keychain that every account has. The newer one only opens for a paid certificate.
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+block2 = "0.6"
+keyring-core = "1"
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSError", "NSString", "std"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = [
+    "LAContext",
+    "LAError",
+    "block2",
+    "std",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only to tell the errors of the keyring store below apart.
+dbus-secret-service = "4.2"
+dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+keyring-core = "1"
+libc = "0.2"
+
+[dev-dependencies]
+async-trait = "0.1"
+egui_kittest = { version = "0.38", default-features = false, features = ["eframe", "snapshot", "wgpu"] }
+# Its default features make the client accept pictures it cannot read.
+ironrdp-server = { version = "=0.15.0", default-features = false, features = [
+    "helper",
+    "rayon",
+    "rustls-aws-lc-rs",
+] }
+ironrdp-displaycontrol = "0.12"
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+tokio = { version = "1", features = ["test-util"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+# Starts copies of itself that play versions of RuneDesk, so it needs a `main` of its own.
+[[test]]
+name = "update_rehearsal"
+harness = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Linux would keep the names of all functions in the program, which are 17 MB.
+[profile.release]
+strip = true
+
+# Dependencies are rarely stepped through, and their debug info dominates link time.
+# Optimizing them keeps drawing and terminal output usable in development builds.
+[profile.dev.package."*"]
+debug = false
+opt-level = 2

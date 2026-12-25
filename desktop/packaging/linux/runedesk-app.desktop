@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RuneDesk
+GenericName=Remote sessions
+Comment=SSH, SFTP and remote desktops
+Exec=runedesk-app
+Icon=runedesk-app
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=ssh;sftp;rdp;terminal;
+StartupWMClass=runedesk-app

@@ -1,0 +1,284 @@
+//! A terminal on this computer. Its shell runs behind a pseudo terminal, and a thread of
+//! its own passes on what goes in and out.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::panic::resume_unwind;
+use std::sync::Arc;
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::{OnResize, WindowSize};
+use alacritty_terminal::tty::{self, EventedPty, EventedReadWrite, Options, Pty};
+use polling::{Event, Events, PollMode, Poller};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::oneshot;
+
+use crate::attempt::{ANSWERS_WAITING, Report, announce};
+use crate::platform::{paths, shell};
+use crate::runtime::{Connect, Input, Progress};
+use crate::terminal::{GridSize, SharedTerminal};
+
+/// How much output is shown at once, so the window and the keyboard never wait long.
+const PIECE: usize = 32 * 1024;
+/// The last output can come a little after the shell is gone. This is how long nothing
+/// has to come until that was all, and the longest that anybody waits for it.
+const QUIET: Duration = Duration::from_millis(100);
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// Runs one shell until it ends or its input closes.
+pub async fn run(
+    connect: Connect,
+    mut inbox: UnboundedReceiver<Input>,
+    report: impl Fn(Progress) + Send + Sync + 'static,
+) {
+    let poller = match Poller::new() {
+        Ok(poller) => Arc::new(poller),
+        Err(error) => return report(Progress::Failed(error.to_string())),
+    };
+    let (sender, orders) = mpsc::channel();
+    let to_shell = ToShell { sender: Some(sender), poller: poller.clone() };
+    let (alive, mut over) = oneshot::channel::<()>();
+    let worker = thread::spawn(move || {
+        let _alive = alive;
+        serve(connect, &poller, &orders, Arc::new(report));
+    });
+    loop {
+        tokio::select! {
+            input = inbox.recv() => match input {
+                Some(input) => to_shell.send(input),
+                // The thread ends the shell, and nobody has to wait for that.
+                None => return,
+            },
+            _ = &mut over => break,
+        }
+    }
+    if let Err(panic) = worker.join() {
+        resume_unwind(panic);
+    }
+}
+
+/// Wakes the thread for everything it is sent, and once nothing more will come.
+struct ToShell {
+    sender: Option<mpsc::Sender<Input>>,
+    poller: Arc<Poller>,
+}
+
+impl ToShell {
+    fn send(&self, input: Input) {
+        if let Some(sender) = &self.sender {
+            // A shell that just ended has already reported it.
+            let _ = sender.send(input);
+        }
+        self.wake();
+    }
+
+    fn wake(&self) {
+        // It fails only if the system is out of resources. The next one tries again.
+        let _ = self.poller.notify();
+    }
+}
+
+impl Drop for ToShell {
+    fn drop(&mut self) {
+        self.sender = None;
+        self.wake();
+    }
+}
+
+fn serve(connect: Connect, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>, report: Report) {
+    let Connect { session, terminal, .. } = connect;
+    let size = terminal.lock().size();
+    let options = Options {
+        shell: shell::command(session.fields.program.as_deref()),
+        working_directory: paths::home(),
+        env: shell::environment(),
+        ..Options::default()
+    };
+    let pty = match tty::new(&options, window_size(size), 0) {
+        Ok(pty) => pty,
+        Err(error) => {
+            let program = session.fields.program.as_deref().unwrap_or(shell::USUAL);
+            return report(Progress::Failed(format!("Could not start {program}: {error}")));
+        }
+    };
+    report(Progress::Opened);
+    let mut shell = Shell { pty, terminal, report, size, unread: Vec::new() };
+    match shell.run(poller, orders) {
+        Ok(End::Closed) => {}
+        Ok(End::Finished) => (shell.report)(Progress::Ended(None)),
+        Err(error) => (shell.report)(Progress::Ended(Some(error.to_string()))),
+    }
+}
+
+fn window_size(GridSize { columns, lines }: GridSize) -> WindowSize {
+    // Programs that want pixels ask the terminal itself.
+    WindowSize { num_lines: lines, num_cols: columns, cell_width: 0, cell_height: 0 }
+}
+
+enum End {
+    /// The tab closed first.
+    Closed,
+    Finished,
+}
+
+struct Shell {
+    pty: Pty,
+    terminal: SharedTerminal,
+    report: Report,
+    size: GridSize,
+    /// What was typed and the shell has not taken yet.
+    unread: Vec<u8>,
+}
+
+impl Shell {
+    fn run(&mut self, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>) -> io::Result<End> {
+        let interest = Event::readable(0);
+        // SAFETY: they stay open until after `deregister`, because `self` owns them.
+        unsafe { self.pty.register(poller, interest, PollMode::Level)? };
+        let end = self.talk(poller, orders, interest);
+        self.pty.deregister(poller)?;
+        end
+    }
+
+    fn talk(
+        &mut self,
+        poller: &Arc<Poller>,
+        orders: &mpsc::Receiver<Input>,
+        mut interest: Event,
+    ) -> io::Result<End> {
+        let mut events = Events::new();
+        let mut has_more = false;
+        loop {
+            // An update of the screen that a program does not finish is shown anyway.
+            let due = self.terminal.lock().sync_deadline();
+            let pause = match has_more {
+                true => Some(Duration::ZERO),
+                false => due.map(|due| due.saturating_duration_since(Instant::now())),
+            };
+            wait(poller, &mut events, pause)?;
+            if self.pty.next_child_event().is_some() {
+                self.last_words(poller, &mut events)?;
+                return Ok(End::Finished);
+            }
+            loop {
+                match orders.try_recv() {
+                    Ok(input) => self.obey(input),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return Ok(End::Closed),
+                }
+            }
+            match self.show() {
+                Ok(more) => has_more = more,
+                Err(error) if has_hung_up(&error) => return Ok(End::Finished),
+                Err(error) => return Err(error),
+            }
+            if due.is_some_and(|due| due <= Instant::now()) {
+                let answers = self.terminal.lock().end_sync();
+                self.answer(&answers);
+                announce(&self.terminal, &self.report);
+            }
+            match self.type_in() {
+                Err(error) if has_hung_up(&error) => return Ok(End::Finished),
+                typed => typed?,
+            }
+            if interest.writable == self.unread.is_empty() {
+                interest.writable = !self.unread.is_empty();
+                self.pty.reregister(poller, interest, PollMode::Level)?;
+            }
+        }
+    }
+
+    fn obey(&mut self, input: Input) {
+        match input {
+            Input::Keys(bytes) => {
+                self.terminal.lock().note_input(&bytes);
+                self.unread.extend(bytes);
+            }
+            Input::Resized => {
+                let size = self.terminal.lock().size();
+                if size != self.size {
+                    self.size = size;
+                    self.pty.on_resize(window_size(size));
+                }
+            }
+            // There is no server that could ask or offer anything.
+            _ => {}
+        }
+    }
+
+    /// Shows one piece of output. Returns whether there may be more.
+    fn show(&mut self) -> io::Result<bool> {
+        let mut piece = [0; PIECE];
+        let read = match self.pty.reader().read(&mut piece) {
+            Err(error) if is_not_now(&error) => 0,
+            read => read?,
+        };
+        if read == 0 {
+            return Ok(false);
+        }
+        let answers = self.terminal.lock().feed(&piece[..read]);
+        self.answer(&answers);
+        announce(&self.terminal, &self.report);
+        Ok(true)
+    }
+
+    /// Something the terminal says by itself, because a program asked.
+    fn answer(&mut self, answers: &[u8]) {
+        if self.unread.len() < ANSWERS_WAITING {
+            self.unread.extend(answers);
+        }
+    }
+
+    /// Gives the shell as much of what was typed as it takes now.
+    fn type_in(&mut self) -> io::Result<()> {
+        while !self.unread.is_empty() {
+            match self.pty.writer().write(&self.unread) {
+                Ok(0) => break,
+                Ok(taken) => drop(self.unread.drain(..taken)),
+                Err(error) if is_not_now(&error) => break,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows what is still on its way from a shell that is gone.
+    fn last_words(&mut self, poller: &Poller, events: &mut Events) -> io::Result<()> {
+        let end = Instant::now() + LAST_WORDS;
+        let mut quiet = Instant::now() + QUIET;
+        while Instant::now() < quiet.min(end) {
+            match self.show() {
+                Ok(true) => quiet = Instant::now() + QUIET,
+                Ok(false) => {
+                    let pause = quiet.min(end).saturating_duration_since(Instant::now());
+                    wait(poller, events, Some(pause))?;
+                }
+                Err(error) if has_hung_up(&error) => break,
+                Err(error) => return Err(error),
+            }
+        }
+        // Nobody finishes an update any more.
+        self.terminal.lock().end_sync();
+        announce(&self.terminal, &self.report);
+        Ok(())
+    }
+}
+
+fn wait(poller: &Poller, events: &mut Events, pause: Option<Duration>) -> io::Result<()> {
+    events.clear();
+    match poller.wait(events, pause) {
+        Err(error) if error.kind() != ErrorKind::Interrupted => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn is_not_now(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+}
+
+/// Linux answers with EIO once no program has the terminal open any more.
+fn has_hung_up(error: &io::Error) -> bool {
+    const EIO: i32 = 5;
+    cfg!(unix) && error.raw_os_error() == Some(EIO)
+}

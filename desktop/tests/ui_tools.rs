@@ -1,0 +1,1003 @@
+//! Forwards and statistics beside a terminal, as someone sees and uses them.
+
+mod harness;
+mod server;
+
+use std::time::Duration;
+
+use egui::{Key, Modifiers, Role, Vec2, pos2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use harness::{CTRL, Desktop, Options, Scene};
+use runedesk::forward::{Order, State};
+use runedesk::metrics::{Report, Sample, Usage};
+use runedesk::model::{ForwardDirection, ForwardId, ForwardRule, SessionId, Theme};
+use runedesk::platform::paths::AppPaths;
+use runedesk::runtime::{Connect, Input, Progress};
+use runedesk::store::{Store, backups};
+use server::tunnels::{Service, free_port, talk};
+use server::{PASSWORD, Server, USER};
+
+const CTRL_SHIFT: Modifiers = Modifiers::CTRL.plus(Modifiers::SHIFT);
+const CHANGED: &str = "It was changed since. Stop it and start it again to use the change.";
+
+/// What someone looks at, and what the connection hears of it.
+struct Shell {
+    connect: Connect,
+}
+
+/// What a connection was asked for since the last time, apart from its size.
+#[derive(Default)]
+struct Asked {
+    keys: String,
+    forwards: Vec<Order>,
+    metrics: Vec<bool>,
+}
+
+impl Shell {
+    fn open(desktop: &mut Desktop) -> Self {
+        Self { connect: desktop.open("build") }
+    }
+
+    /// The one that was started last, now that it is connected.
+    fn latest(desktop: &mut Desktop) -> Self {
+        let shell = Self { connect: desktop.connects().pop().unwrap() };
+        desktop.report(&shell.connect, Progress::Opened);
+        shell
+    }
+
+    fn asked(&self, desktop: &Desktop) -> Asked {
+        let mut asked = Asked::default();
+        for input in desktop.inputs(&self.connect) {
+            match input {
+                Input::Keys(keys) => asked.keys += &String::from_utf8(keys).unwrap(),
+                Input::Forward(order) => asked.forwards.push(order),
+                Input::Metrics(is_wanted) => asked.metrics.push(is_wanted),
+                Input::Resized => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        asked
+    }
+
+    /// Starts a forward and returns what the connection was asked for.
+    fn start(&self, desktop: &mut Desktop, name: &str) -> ForwardRule {
+        desktop.click(&format!("Start {name}"));
+        match &self.asked(desktop).forwards[..] {
+            [Order::Start(rule)] => rule.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn says(&self, desktop: &mut Desktop, rule: &ForwardRule, state: State) {
+        desktop.report(&self.connect, Progress::Forward(rule.id.clone(), state));
+    }
+
+    fn runs(&self, desktop: &mut Desktop, rule: &ForwardRule, connections: usize) {
+        self.says(desktop, rule, State::Running { connections, problem: None });
+    }
+
+    fn sends(&self, desktop: &mut Desktop, report: Report) {
+        desktop.report(&self.connect, Progress::Metrics(report));
+    }
+}
+
+/// Clicks the terminal, or the left one of two.
+fn click_terminal(desktop: &mut Desktop) {
+    let terminals = desktop.window.query_all_by_role(Role::Terminal).map(|it| it.rect());
+    let left = terminals.min_by(|a, b| a.left().total_cmp(&b.left())).unwrap().center();
+    desktop.drag(left, left);
+    desktop.window.run_ok();
+}
+
+fn saved(desktop: &Desktop) -> Vec<ForwardRule> {
+    let library = desktop.saved();
+    let mut sessions = library.sessions.into_iter();
+    sessions.find(|session| session.fields.name == "build").unwrap().forwards
+}
+
+fn wait_for_saved(desktop: &mut Desktop, count: usize) -> Vec<ForwardRule> {
+    desktop.wait_until_saved("the forwards", |library| {
+        library.sessions.iter().any(|session| session.forwards.len() == count)
+    });
+    saved(desktop)
+}
+
+#[test]
+fn a_forward_runs_from_when_someone_starts_it_until_they_stop_it() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    assert!(desktop.paints("127.0.0.1:15432 → db.example:5432"));
+    assert!(desktop.paints("Not running · listens on this computer"));
+    assert_eq!(shell.asked(&desktop).forwards, [], "an imported one does not start by itself");
+
+    let rule = shell.start(&mut desktop, DATABASE);
+    assert_eq!(rule, saved(&desktop)[0]);
+    assert!(desktop.paints("Starting on this computer…"));
+    shell.runs(&mut desktop, &rule, 0);
+    assert!(desktop.paints("Running on this computer · 0 connections"));
+    shell.runs(&mut desktop, &rule, 1);
+    assert!(desktop.paints("Running on this computer · 1 connection"));
+    assert!(desktop.shows("Forwarding, 1 running"));
+    let problem = "The server could not connect to db.example:5432.";
+    let state = State::Running { connections: 0, problem: Some(problem.into()) };
+    shell.says(&mut desktop, &rule, state);
+    assert!(desktop.shows(problem) && desktop.paints("0 connections"));
+
+    // It goes on while nobody looks.
+    desktop.click("Close the drawer");
+    assert!(!desktop.shows(problem) && desktop.shows("Forwarding, 1 running"));
+    assert_eq!(shell.asked(&desktop).forwards, []);
+    desktop.click("Forwarding, 1 running");
+
+    let stop = format!("Stop {DATABASE}");
+    desktop.click(&stop);
+    // Saying so again does no harm.
+    desktop.click(&stop);
+    let id = rule.id.clone();
+    assert_eq!(shell.asked(&desktop).forwards, [Order::Stop(id.clone()), Order::Stop(id)]);
+    shell.runs(&mut desktop, &rule, 3);
+    assert!(desktop.paints("Stopping…"), "this was still under way");
+    shell.says(&mut desktop, &rule, State::Stopped);
+    assert!(
+        desktop.paints("Not running · listens on this computer")
+            && !desktop.shows("Forwarding, 1 running")
+    );
+    assert_eq!(shell.start(&mut desktop, DATABASE), rule);
+}
+
+#[test]
+fn a_forward_that_fails_says_why_and_can_be_tried_again() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = shell.start(&mut desktop, DATABASE);
+    let reason = "Something on this computer already listens at 127.0.0.1:15432.";
+    shell.says(&mut desktop, &rule, State::Failed(reason.into()));
+    assert!(desktop.shows(reason) && !desktop.shows("Forwarding, 1 running"));
+    assert_eq!(shell.start(&mut desktop, DATABASE), rule);
+    assert!(!desktop.shows(reason));
+    shell.says(&mut desktop, &rule, State::Failed(reason.into()));
+
+    // With another port, the old reason says nothing any more.
+    desktop.click(&format!("More actions for {DATABASE}"));
+    desktop.click("Edit…");
+    desktop.replace("Port", "15433");
+    desktop.click("Save");
+    desktop.wait_for("Start Port 15433");
+    assert!(!desktop.shows(reason));
+    assert_eq!(shell.start(&mut desktop, "Port 15433").bind_port, 15433);
+}
+
+#[test]
+fn a_forward_is_written_down_with_the_keyboard_alone() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    assert!(desktop.is_focused("New forward"));
+    desktop.press(Key::Enter);
+    desktop.window.run_ok();
+    assert!(desktop.is_focused("Port"));
+    desktop.type_text("80800");
+    desktop.press(Key::Enter);
+    let problem = "Use a port from 1 to 65535.";
+    assert_eq!(desktop.window.query_all_by_label(problem).count(), 2);
+    desktop.press_with(CTRL, Key::A);
+    desktop.type_text("8080");
+    assert_eq!(desktop.window.query_all_by_label(problem).count(), 1, "that one is right now");
+    desktop.press(Key::Tab);
+    desktop.press(Key::Tab);
+    assert!(desktop.is_focused("Its port"));
+    desktop.type_text("80");
+    desktop.press(Key::Tab);
+    desktop.type_text("Web");
+    desktop.press(Key::Enter);
+    desktop.wait_for("Start Web");
+    let rule = wait_for_saved(&mut desktop, 2).pop().unwrap();
+    let expected = ForwardRule {
+        id: rule.id.clone(),
+        name: Some("Web".into()),
+        direction: ForwardDirection::Local,
+        bind_address: "127.0.0.1".into(),
+        bind_port: 8080,
+        dest_host: "localhost".into(),
+        dest_port: 80,
+    };
+    assert_eq!(rule, expected);
+    let asked = shell.asked(&desktop);
+    assert_eq!((asked.forwards, asked.keys.as_str()), (vec![], ""), "saving starts nothing");
+    assert!(desktop.is_focused("New forward"));
+
+    desktop.press(Key::Escape);
+    assert!(!desktop.shows("Start Web"));
+    desktop.type_text("ls");
+    assert_eq!(shell.asked(&desktop).keys, "ls");
+    let mut desktop = desktop.restart();
+    Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    assert!(desktop.shows("Start Web"));
+}
+
+#[test]
+fn an_address_for_others_is_never_a_surprise() {
+    let mut desktop = Desktop::new(Options::default());
+    Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    assert!(!desktop.shows("Other computers can use it too."));
+    desktop.click("New forward");
+    desktop.press_with(CTRL, Key::W);
+    assert!(desktop.shows("Its port"), "the form has the keyboard, and not the tab behind it");
+    assert!(desktop.paints("localhost is the server itself"));
+    assert_eq!(desktop.value("Address").as_deref(), Some("127.0.0.1"));
+    let here = "Other computers that can reach this one can use it too.";
+    assert!(!desktop.shows(here));
+    desktop.replace("Address", "0.0.0.0");
+    assert!(desktop.shows(here));
+    desktop.click("The server");
+    assert!(desktop.paints("localhost is this computer"));
+    assert!(!desktop.shows(here));
+    let there = "Other computers that can reach the server can use it too, if the server allows \
+                 that.";
+    assert!(desktop.shows(there));
+    desktop.replace("Address", "everywhere");
+    desktop.click("Save");
+    assert!(desktop.shows("Enter an IP address, such as 127.0.0.1.") && !desktop.shows(there));
+    desktop.replace("Address", "::");
+    desktop.fill("Port", "8080");
+    desktop.fill("Its port", "3000");
+    desktop.click("Save");
+    desktop.wait_for("Other computers can use it too.");
+    assert!(desktop.paints("[::]:8080 → localhost:3000"));
+    assert!(desktop.paints("Not running · listens on the server"));
+}
+
+#[test]
+fn a_forward_that_could_not_be_saved_stays_in_the_form() {
+    let mut desktop = Desktop::new(Options::default());
+    Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    desktop.click("New forward");
+    desktop.fill("Port", "8080");
+    desktop.fill("Its port", "80");
+    let database = AppPaths::at(desktop.home().to_owned()).database();
+    // The daily one would fail as well, and say so.
+    desktop.wait_until("the library has its backup", |_| !backups(&database).unwrap().is_empty());
+    let other = rusqlite::Connection::open(&database).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    desktop.click("Save");
+    let reason = "The library could not be read or saved: database is locked";
+    desktop.wait_for(reason);
+    assert_eq!(desktop.value("Port").as_deref(), Some("8080"));
+    other.execute_batch("ROLLBACK").unwrap();
+    desktop.click("Save");
+    desktop.wait_for("Start Port 8080");
+    assert!(!desktop.shows("Leads to") && !desktop.shows(reason));
+}
+
+#[test]
+fn undo_never_brings_back_what_was_typed_for_another_forward() {
+    let mut desktop = Desktop::new(Options::default());
+    Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    for (field, before) in [("Leads to", "localhost"), ("Name", "")] {
+        desktop.click("New forward");
+        desktop.replace(field, "other");
+        desktop.rest();
+        desktop.click("Cancel");
+        desktop.click("New forward");
+        desktop.focus(field);
+        desktop.press_with(CTRL, Key::Z);
+        assert_eq!(desktop.value(field).unwrap_or_default(), before);
+        desktop.click("Cancel");
+    }
+}
+
+#[test]
+fn a_forward_is_deleted_only_after_a_question_and_never_while_it_runs() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let more = format!("More actions for {DATABASE}");
+    let rule = shell.start(&mut desktop, DATABASE);
+    desktop.click(&more);
+    assert!(!desktop.is_enabled("Edit…") && !desktop.is_enabled("Delete…"));
+    desktop.press(Key::Escape);
+    assert!(desktop.shows(&more), "only the menu is gone");
+    shell.says(&mut desktop, &rule, State::Stopped);
+
+    desktop.click(&more);
+    desktop.click("Delete…");
+    desktop.click("Cancel");
+    desktop.click(&more);
+    desktop.click("Delete…");
+    assert_eq!(saved(&desktop).len(), 1);
+    desktop.click("Delete forward");
+    desktop.wait_for("No forwards yet");
+    assert_eq!(wait_for_saved(&mut desktop, 0), []);
+    desktop.click("Add a forward");
+    assert!(desktop.is_focused("Port"));
+}
+
+#[test]
+fn a_button_in_the_other_half_brings_the_drawer_along() {
+    let mut desktop = Desktop::new(with_two_forwards());
+    let left = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = left.start(&mut desktop, DATABASE);
+    left.runs(&mut desktop, &rule, 0);
+    desktop.click("Split");
+    Shell::latest(&mut desktop);
+    assert!(desktop.paints("Forwarding · right half"));
+
+    // Only the left one has something running, so its button has another name.
+    desktop.click("Forwarding, 1 running");
+    assert!(desktop.paints("Forwarding · left half"));
+    desktop.click("Forwarding, 1 running");
+    assert!(!desktop.paints("Forwarding · "), "a second click hides it");
+
+    desktop.click("Forwarding");
+    assert!(desktop.paints("Forwarding · right half"));
+    desktop.click("Forwarding, 1 running");
+    desktop.press_with(CTRL_SHIFT, Key::B);
+    assert!(!desktop.paints("Forwarding · "), "the key hides it for either half");
+}
+
+#[test]
+fn each_half_of_a_split_has_forwards_of_its_own() {
+    let mut desktop = Desktop::new(with_two_forwards());
+    let left = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = left.start(&mut desktop, DATABASE);
+    left.runs(&mut desktop, &rule, 0);
+    desktop.click("Split");
+    let right = Shell::latest(&mut desktop);
+    assert!(desktop.paints("Forwarding · right half"));
+    let other = right.start(&mut desktop, PREVIEW);
+    let again = right.start(&mut desktop, DATABASE);
+    assert_eq!(again, rule, "the same one, on another connection");
+    right.says(&mut desktop, &again, State::Failed("It is taken.".into()));
+    right.runs(&mut desktop, &other, 0);
+    assert!(desktop.shows("It is taken."));
+    assert_eq!(left.asked(&desktop).forwards, []);
+
+    // Someone changes and deletes over here what still runs over there.
+    desktop.click(&format!("More actions for {DATABASE}"));
+    desktop.click("Edit…");
+    desktop.replace("Its port", "5433");
+    desktop.click("Save");
+    desktop.wait_for("127.0.0.1:15432 → db.example:5433");
+    assert!(!desktop.shows(CHANGED));
+    click_terminal(&mut desktop);
+    assert!(desktop.paints("Forwarding · left half"));
+    assert!(desktop.shows(CHANGED) && desktop.paints("db.example:5432"));
+    assert!(desktop.shows(&format!("Start {PREVIEW}")), "it only runs over there");
+    desktop.click(&format!("Stop {DATABASE}"));
+    assert_eq!(left.asked(&desktop).forwards, [Order::Stop(rule.id.clone())]);
+    left.says(&mut desktop, &rule, State::Stopped);
+    assert!(!desktop.shows(CHANGED) && desktop.paints("db.example:5433"));
+    let changed = left.start(&mut desktop, DATABASE);
+    assert_eq!((changed.id, changed.dest_port), (rule.id, 5433));
+    assert_eq!(right.asked(&desktop).forwards, []);
+}
+
+#[test]
+fn an_old_reason_goes_with_the_old_rule_in_the_other_half_too() {
+    let mut desktop = Desktop::new(Options::default());
+    let left = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = left.start(&mut desktop, DATABASE);
+    let reason = "Something on this computer already listens at 127.0.0.1:15432.";
+    left.says(&mut desktop, &rule, State::Failed(reason.into()));
+    desktop.click("Split");
+    Shell::latest(&mut desktop);
+    desktop.click(&format!("More actions for {DATABASE}"));
+    desktop.click("Edit…");
+    desktop.replace("Port", "15433");
+    desktop.click("Save");
+    desktop.wait_for("127.0.0.1:15433");
+    click_terminal(&mut desktop);
+    assert!(desktop.paints("left half") && desktop.paints("127.0.0.1:15433 → db.example"));
+    assert!(!desktop.shows(reason), "this is about another port");
+}
+
+#[test]
+fn a_report_reaches_the_half_it_is_about() {
+    let mut desktop = Desktop::new(Options::default());
+    let left = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = left.start(&mut desktop, DATABASE);
+    desktop.click("Split");
+    let right = Shell::latest(&mut desktop);
+    right.start(&mut desktop, DATABASE);
+    left.runs(&mut desktop, &rule, 2);
+    assert!(!desktop.paints("2 connections"), "that is the other half");
+    click_terminal(&mut desktop);
+    assert!(desktop.paints("Running on this computer · 2 connections"));
+}
+
+#[test]
+fn a_forward_that_was_deleted_elsewhere_can_still_be_stopped() {
+    let mut desktop = Desktop::new(Options::default());
+    let left = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = left.start(&mut desktop, DATABASE);
+    left.runs(&mut desktop, &rule, 0);
+    desktop.click("Split");
+    Shell::latest(&mut desktop);
+    desktop.click(&format!("More actions for {DATABASE}"));
+    desktop.click("Delete…");
+    desktop.click("Delete forward");
+    desktop.wait_for("No forwards yet");
+    click_terminal(&mut desktop);
+    desktop.click(&format!("Stop {DATABASE}"));
+    left.says(&mut desktop, &rule, State::Stopped);
+    assert!(desktop.shows("No forwards yet"));
+}
+
+#[test]
+fn a_connection_that_ends_takes_its_forwards_along_and_says_so_once() {
+    let mut desktop = Desktop::new(with_two_forwards());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let first = shell.start(&mut desktop, DATABASE);
+    let second = shell.start(&mut desktop, PREVIEW);
+    shell.runs(&mut desktop, &first, 0);
+    shell.runs(&mut desktop, &second, 0);
+    // Some say so themselves, and others do not come to it.
+    shell.says(&mut desktop, &first, State::Stopped);
+    desktop.click("New forward");
+    desktop.type_text("80");
+    let reason = Some("The network is gone.".to_owned());
+    desktop.report(&shell.connect, Progress::Ended(reason));
+    let message = "build is no longer connected, so 2 forwards stopped.";
+    assert_eq!(desktop.window.query_all_by_label(message).count(), 1);
+    assert_eq!(desktop.value("Port").as_deref(), Some("80"), "nobody types this twice");
+    desktop.click("Cancel");
+    assert!(desktop.shows("Not connected") && !desktop.shows("New forward"));
+    assert!(!desktop.shows("Forwarding, 1 running"));
+
+    desktop.click("Connect again");
+    let again = Shell::latest(&mut desktop);
+    assert_eq!(again.asked(&desktop).forwards, [], "nothing starts by itself");
+    assert!(desktop.shows(&format!("Start {PREVIEW}")));
+    shell.runs(&mut desktop, &first, 7);
+    assert!(!desktop.paints("7 connections"), "the last connection has no say any more");
+    desktop.report(&again.connect, Progress::Ended(None));
+    assert_eq!(desktop.window.query_all_by_label_contains("so ").count(), 1, "that was before");
+}
+
+#[test]
+fn each_tab_has_a_drawer_of_its_own() {
+    let options = Options { fixture: Some("shared-credentials.json"), ..Options::default() };
+    let mut desktop = Desktop::new(options);
+    desktop.open("web-a");
+    desktop.click("Files");
+    desktop.open("web-b");
+    assert!(!desktop.shows("Close the drawer"));
+    desktop.click("Forwarding");
+    for (keys, title) in [(CTRL_SHIFT, "Opening the files…"), (CTRL, "New forward")] {
+        desktop.press_with(keys, Key::Tab);
+        assert!(desktop.shows("Close the drawer") && desktop.shows(title), "{title}");
+    }
+}
+
+#[test]
+fn the_drawer_shows_one_tool_at_a_time_and_its_key_brings_back_the_last() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    let start = format!("Start {DATABASE}");
+    let is_open = |desktop: &Desktop, tool: &str| {
+        let title = desktop.shows("Close the drawer");
+        title
+            && match tool {
+                "Files" => desktop.shows("Opening the files…"),
+                _ => desktop.shows(&start),
+            }
+    };
+    desktop.click("Files");
+    assert!(is_open(&desktop, "Files") && !is_open(&desktop, "Forwarding"));
+    desktop.click("Forwarding");
+    assert!(is_open(&desktop, "Forwarding") && !is_open(&desktop, "Files"));
+    desktop.click("Forwarding");
+    assert!(!desktop.shows("Close the drawer"));
+
+    desktop.type_text("b");
+    for key in [Key::Escape, Key::B] {
+        desktop.press_with(CTRL_SHIFT, Key::B);
+        assert!(is_open(&desktop, "Forwarding") && desktop.is_focused("New forward"));
+        desktop.press_with(if key == Key::B { CTRL } else { Modifiers::NONE }, key);
+        assert!(!desktop.shows("Close the drawer"));
+    }
+    desktop.type_text("c");
+    desktop.press_with(CTRL_SHIFT, Key::B);
+    desktop.press_with(CTRL_SHIFT, Key::B);
+    assert!(!desktop.shows("Close the drawer"));
+    desktop.type_text("d");
+    assert_eq!(desktop.typed(&shell.connect), "bcd", "the shell sees none of these keys");
+}
+
+#[test]
+fn the_edge_of_the_drawer_can_be_dragged_as_far_as_both_sides_stay_usable() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    click_terminal(&mut desktop);
+    let terminal = |desktop: &Desktop| desktop.window.get_by_role(Role::Terminal).rect().right();
+    let window = desktop.window.ctx.content_rect().right();
+    for (to, width) in [(100.0, 560.0), (window - 10.0, 260.0), (window - 400.0, 400.0)] {
+        let edge = pos2(terminal(&desktop) + 2.0, 300.0);
+        desktop.window.drag_at(edge);
+        desktop.window.run_ok();
+        desktop.window.hover_at(pos2(to, 300.0));
+        desktop.window.run_ok();
+        desktop.window.drop_at(pos2(to, 300.0));
+        desktop.window.run_ok();
+        let drawer = window - terminal(&desktop);
+        assert!((drawer - width).abs() < 6.0, "{drawer} instead of {width}");
+    }
+    desktop.type_text("a");
+    assert_eq!(shell.asked(&desktop).keys, "a", "the terminal keeps the keyboard");
+}
+
+#[test]
+fn the_key_for_the_drawer_works_after_the_files_went() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.print(&shell.connect, "$ ");
+    desktop.click("Files");
+    desktop.report(&shell.connect, Progress::Ended(None));
+    desktop.click("Session menu");
+    desktop.click("Edit session");
+    desktop.click("More options");
+    desktop.click("Offer the files on the server (SFTP)");
+    desktop.click("Save");
+    desktop.wait_for("New session");
+    desktop.press_with(Modifiers::CTRL, Key::Tab);
+    desktop.click("Connect again");
+    Shell::latest(&mut desktop);
+    assert!(!desktop.shows("Close the drawer"));
+    desktop.press_with(CTRL_SHIFT, Key::B);
+    assert!(desktop.shows("Close the drawer"));
+}
+
+#[test]
+fn keys_in_the_session_menu_stay_there() {
+    for tool in ["Forwarding", "Files"] {
+        let mut desktop = Desktop::new(Options::default());
+        let shell = Shell::open(&mut desktop);
+        desktop.click(tool);
+        desktop.click("Session menu");
+        desktop.press(Key::ArrowDown);
+        desktop.press(Key::Enter);
+        let mut asked = desktop.inputs(&shell.connect).into_iter();
+        assert!(!asked.any(|it| matches!(it, Input::Forward(_))), "nobody chose to start one");
+        assert!(desktop.shows("Larger text"), "{tool}: it stays open for another step");
+        desktop.press(Key::Escape);
+        assert!(!desktop.shows("Larger text"), "{tool}");
+        assert!(desktop.shows("Close the drawer"), "{tool}: Escape closes one thing at a time");
+    }
+}
+
+#[test]
+fn a_connection_that_opens_leaves_the_keyboard_in_the_terminal() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.print(&shell.connect, "$ ");
+    desktop.report(&shell.connect, Progress::Ended(None));
+    desktop.click("Forwarding");
+    click_terminal(&mut desktop);
+    desktop.press(Key::R);
+    let again = Shell::latest(&mut desktop);
+    desktop.type_text("ls");
+    assert_eq!(again.asked(&desktop).keys, "ls");
+}
+
+#[test]
+fn the_other_half_starts_in_its_terminal() {
+    let mut desktop = Desktop::new(Options::default());
+    let left = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    desktop.click("Split");
+    Shell::latest(&mut desktop);
+    desktop.focus("New forward");
+    desktop.press_with(CTRL_SHIFT, Key::Tab);
+    assert!(desktop.paints("Forwarding · left half"));
+    desktop.type_text("ls");
+    assert_eq!(left.asked(&desktop).keys, "ls");
+}
+
+#[test]
+fn tab_never_leads_out_of_sight() {
+    let mut desktop = Desktop::new(Options {
+        size: Vec2::new(1024.0, 640.0),
+        prepare: Box::new(|store| {
+            let build = build(store);
+            for port in 0..7 {
+                let name = Some(format!("Forward {port}"));
+                let rule = ForwardRule { name, bind_port: 9000 + port, ..preview_server() };
+                store.save_forward(&build, &rule).unwrap();
+            }
+        }),
+        ..Options::default()
+    });
+    Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let last = "Start Forward 6";
+    assert!(desktop.place(last).bottom() > 640.0);
+    for _ in 0..16 {
+        desktop.press(Key::Tab);
+    }
+    assert!(desktop.is_focused(last));
+    let bottom = desktop.place(last).bottom();
+    assert!(bottom <= 640.0, "it ends at {bottom}");
+}
+
+#[test]
+fn the_buttons_leave_room_for_the_state_in_the_smallest_window() {
+    let mut desktop = Desktop::new(Options { size: Vec2::new(720.0, 480.0), ..Options::default() });
+    let shell = Shell::open(&mut desktop);
+    desktop.print(&shell.connect, "$ ");
+    desktop.click("Forwarding");
+    let rule = shell.start(&mut desktop, DATABASE);
+    shell.runs(&mut desktop, &rule, 0);
+    desktop.click("Split");
+    let state = desktop.window.query_all_by_label("Open").next().unwrap().rect();
+    for button in desktop.window.query_all_by_role(Role::Button) {
+        let (name, place) = (button.accesskit_node().label(), button.rect());
+        assert!(!state.intersects(place), "{name:?} is at {place}, and the state at {state}");
+    }
+}
+
+#[test]
+fn a_button_in_the_drawer_leaves_the_keyboard_where_it_was() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Forwarding");
+    let rule = shell.start(&mut desktop, DATABASE);
+    desktop.type_text("x");
+    assert!(desktop.is_focused("New forward"), "someone was in the drawer");
+    shell.runs(&mut desktop, &rule, 0);
+    click_terminal(&mut desktop);
+    desktop.click(&format!("Stop {DATABASE}"));
+    desktop.type_text("y");
+    assert_eq!(shell.asked(&desktop).keys, "y");
+}
+
+#[test]
+fn a_bar_below_the_terminal_says_how_busy_the_server_is() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    assert_eq!(shell.asked(&desktop).metrics, [true], "without a click");
+    assert_eq!(desktop.window.query_all_by_label("–").count(), 4, "there are no numbers yet");
+    shell.sends(&mut desktop, Report::System("Linux 6.8.0".into()));
+    shell.sends(&mut desktop, Report::Sample(sample(0)));
+    assert_eq!(desktop.window.query_all_by_label("–").count(), 1, "there is no CPU load yet");
+    for text in ["33%", "5.2 GB of 16 GB", "87%", "87 GB of 100 GB", "79 KB/s"] {
+        assert!(desktop.paints(text), "{text}");
+    }
+    assert!(desktop.paints("Up 14d 6h  ·  Linux 6.8.0"));
+    shell.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.42), ..sample(1) }));
+    assert!(desktop.paints("42%") && !desktop.shows("–"));
+
+    let bar = desktop.window.get_by_label("CPU").rect();
+    let terminal = desktop.window.get_by_role(Role::Terminal).rect();
+    assert!(bar.top() >= terminal.bottom(), "{bar} is not below {terminal}");
+}
+
+#[test]
+fn statistics_are_collected_only_while_someone_looks() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    shell.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.42), ..sample(1) }));
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+    desktop.click("Sessions");
+    assert_eq!(shell.asked(&desktop).metrics, [false]);
+    desktop.press_with(Modifiers::CTRL, Key::Tab);
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+    assert!(desktop.paints("42%"), "the last minutes are still there");
+
+    desktop.click("Split");
+    let right = Shell::latest(&mut desktop);
+    assert_eq!(right.asked(&desktop).metrics, [true]);
+    assert!(shell.asked(&desktop).metrics.is_empty(), "someone still sees that half");
+    right.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.21), ..sample(1) }));
+    shell.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.43), ..sample(2) }));
+    assert!(desktop.paints("21%") && !desktop.paints("43%"), "that is the other half");
+    click_terminal(&mut desktop);
+    assert!(desktop.paints("43%") && !desktop.paints("21%"));
+
+    desktop.click("Sessions");
+    desktop.press_with(Modifiers::CTRL, Key::Tab);
+    for half in [&shell, &right] {
+        assert_eq!(half.asked(&desktop).metrics, [false, true], "both are back");
+    }
+}
+
+#[test]
+fn nobody_asks_a_server_how_busy_it_is_once_that_is_turned_off() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    let bottom = |desktop: &Desktop| desktop.window.get_by_role(Role::Terminal).rect().bottom();
+    let with_bar = bottom(&desktop);
+    desktop.click("Settings");
+    desktop.click("Show how busy a server is");
+    desktop.wait_until_saved("the choice", |library| !library.settings.show_statistics);
+    assert_eq!(shell.asked(&desktop).metrics, [true, false]);
+    desktop.press_with(Modifiers::CTRL, Key::Tab);
+    assert!(shell.asked(&desktop).metrics.is_empty());
+    assert!(!desktop.shows("CPU") && !desktop.shows("Show charts"));
+    assert!(bottom(&desktop) > with_bar, "the terminal has its place");
+}
+
+#[test]
+fn a_click_on_the_bar_shows_charts_in_every_tab() {
+    let options = Options { fixture: Some("shared-credentials.json"), ..Options::default() };
+    let mut desktop = Desktop::new(options);
+    let first = Shell { connect: desktop.open("web-a") };
+    first.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.42), ..sample(1) }));
+    let bottom = |desktop: &Desktop| desktop.window.get_by_role(Role::Terminal).rect().bottom();
+    let without = bottom(&desktop);
+    let place = desktop.window.get_by_label("Memory").rect().center();
+    desktop.click_at(place, 1);
+    desktop.window.run_ok();
+    assert!(desktop.shows("Hide charts") && desktop.paints("at most"));
+    assert!(bottom(&desktop) < without - 50.0, "they are above the bar and cover nothing");
+    desktop.type_text("a");
+    assert_eq!(first.asked(&desktop).keys, "a", "the terminal keeps the keyboard");
+
+    desktop.open("web-b");
+    assert!(desktop.shows("Hide charts"));
+    desktop.click("Hide charts");
+    assert!(desktop.shows("Show charts") && !desktop.paints("at most"));
+    desktop.press_with(CTRL_SHIFT, Key::Tab);
+    assert!(desktop.shows("Show charts"));
+    desktop.type_text("b");
+    assert_eq!(first.asked(&desktop).keys, "b");
+}
+
+#[test]
+fn a_peak_that_is_not_in_the_chart_does_not_flatten_it() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Show charts");
+    let network = |rate| Report::Sample(Sample { network: Some(rate), ..sample(1) });
+    shell.sends(&mut desktop, network(500_000_000.0));
+    desktop.skip(Duration::from_secs(1));
+    shell.sends(&mut desktop, network(20_000.0));
+    assert!(desktop.paints("20 KB/s · at most 477 MB/s"));
+    desktop.click("Sessions");
+    desktop.skip(Duration::from_secs(3600));
+    desktop.press_with(Modifiers::CTRL, Key::Tab);
+    shell.sends(&mut desktop, network(20_000.0));
+    assert!(desktop.paints("20 KB/s · at most 20 KB/s"));
+}
+
+#[test]
+fn a_small_window_has_room_for_all_numbers() {
+    let mut desktop = Desktop::new(Options { size: Vec2::new(720.0, 480.0), ..Options::default() });
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Split");
+    let right = Shell::latest(&mut desktop);
+    let name = "Linux 5.15.167.4-microsoft-standard-WSL2-with-a-custom-name";
+    right.sends(&mut desktop, Report::System(name.into()));
+    let longest = Sample { cpu: Some(1.0), network: Some(1023.0 * 1024.0), ..sample(1) };
+    right.sends(&mut desktop, Report::Sample(longest));
+    drop(shell);
+    let place = |text| desktop.window.get_by_label(text).rect();
+    let numbers = ["100%", "33%", "87%", "1023 KB/s", "Show charts"].map(place);
+    for pair in numbers.windows(2) {
+        assert!(pair[0].right() < pair[1].left(), "{} runs into {}", pair[0], pair[1]);
+    }
+    let window = desktop.window.ctx.content_rect();
+    assert!(window.contains_rect(numbers[4]), "{}", numbers[4]);
+}
+
+#[test]
+fn a_server_without_statistics_says_why_and_can_be_asked_again() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    desktop.click("Show charts");
+    let reason = "The server does not run commands for this account.";
+    shell.sends(&mut desktop, Report::Unavailable(reason.into()));
+    assert!(desktop.shows(&format!("No statistics. {reason}")));
+    assert!(!desktop.shows("CPU") && !desktop.shows("Hide charts"), "nothing is empty for good");
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+    desktop.click("Try again");
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+    assert!(!desktop.shows(reason) && desktop.shows("CPU"));
+    shell.sends(&mut desktop, Report::Sample(sample(1)));
+    let stopped = "The server stopped sending statistics.";
+    shell.sends(&mut desktop, Report::Unavailable(stopped.into()));
+    assert!(desktop.shows(stopped) && desktop.paints("5.2 GB of 16 GB"), "what is known stays");
+    desktop.click("Try again");
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+    assert!(!desktop.shows(stopped));
+
+    desktop.report(&shell.connect, Progress::Ended(None));
+    assert!(!desktop.paints("5.2 GB of 16 GB"), "that is over");
+    desktop.click("Connect again");
+    let again = Shell::latest(&mut desktop);
+    assert_eq!(again.asked(&desktop).metrics, [true]);
+    assert!(shell.asked(&desktop).metrics.is_empty());
+}
+
+#[test]
+fn a_real_forward_runs_from_its_button_until_the_tab_is_closed() {
+    let service = Service::echo("");
+    let server = Server::start(server::Options::default());
+    let mut desktop = Desktop::new(harness::at_server("build", server.address, USER));
+    desktop.sign_in("build", PASSWORD);
+    desktop.click("Forwarding");
+    desktop.wait_for("New forward");
+    let port = free_port();
+    desktop.click("New forward");
+    desktop.fill("Port", &port.to_string());
+    desktop.fill("Its port", &service.port().to_string());
+    desktop.click("Save");
+    let name = format!("Port {port}");
+    desktop.wait_for(&format!("Start {name}"));
+    desktop.click(&format!("Start {name}"));
+    desktop.wait_for("Running on this computer · 0 connections");
+    assert_eq!(talk(port, b"through the server").unwrap(), b"through the server");
+    desktop.press_with(CTRL, Key::W);
+    desktop.wait_until_idle();
+    assert!(talk(port, b"").is_err());
+}
+
+/// Pictures for people to look at: `cargo test --test ui_tools -- --ignored`.
+#[test]
+#[ignore = "draws pictures and checks nothing"]
+fn pictures() {
+    harness::draw(scenes());
+}
+
+/// The forward that the session called build comes with.
+const DATABASE: &str = "Port 15432";
+const PREVIEW: &str = "Preview for colleagues";
+
+fn build(store: &Store) -> SessionId {
+    let library = store.load().unwrap();
+    let build = library.sessions.iter().find(|session| session.fields.name == "build");
+    build.unwrap().id.clone()
+}
+
+fn preview_server() -> ForwardRule {
+    ForwardRule {
+        id: ForwardId::generate(),
+        name: Some(PREVIEW.into()),
+        direction: ForwardDirection::Remote,
+        bind_address: "0.0.0.0".into(),
+        bind_port: 8080,
+        dest_host: "localhost".into(),
+        dest_port: 3000,
+    }
+}
+
+fn with_two_forwards() -> Options {
+    Options {
+        prepare: Box::new(|store| {
+            let build = build(store);
+            store.save_forward(&build, &preview_server()).unwrap();
+        }),
+        ..Options::default()
+    }
+}
+
+fn without_forwards() -> Options {
+    Options {
+        prepare: Box::new(|store| {
+            let library = store.load().unwrap();
+            for session in library.sessions {
+                for rule in session.forwards {
+                    store.delete_forward(&session.id, &rule.id).unwrap();
+                }
+            }
+        }),
+        ..Options::default()
+    }
+}
+
+fn gib(tenths: u64) -> u64 {
+    tenths * (1 << 30) / 10
+}
+
+fn sample(second: u32) -> Sample {
+    let wave = |length: f32| (second as f32 / length).sin() * 0.5 + 0.5;
+    let burst = if second % 90 > 70 { 6_000_000.0 } else { 90_000.0 };
+    Sample {
+        cpu: (second > 0).then(|| 0.12 + 0.2 * wave(9.0) * wave(2.3) + 0.4 * wave(40.0)),
+        memory: Some(Usage { used: gib(52 + u64::from(second / 40)), total: gib(156) }),
+        disk: Some(Usage { used: gib(870), total: gib(1000) }),
+        network: Some(f64::from(burst * (0.4 + wave(3.0)))),
+        uptime: Some(f64::from(1_234_567 + second)),
+    }
+}
+
+fn scenes() -> Vec<Scene> {
+    let light: fn() -> Options = || Options {
+        size: Vec2::new(1440.0, 900.0),
+        prepare: Box::new(|store| {
+            let mut settings = store.load().unwrap().settings;
+            settings.theme = Theme::Light;
+            store.save_settings(&settings).unwrap();
+            let build = build(store);
+            store.save_forward(&build, &preview_server()).unwrap();
+        }),
+        ..Options::default()
+    };
+    let small: fn() -> Options =
+        || Options { size: Vec2::new(1024.0, 640.0), ..with_two_forwards() };
+    fn forwards(desktop: &mut Desktop) -> Connect {
+        let connect = desktop.open("build");
+        desktop.print(&connect, "\x1b[1;32mdev@build\x1b[0m:\x1b[1;34m~\x1b[0m$ ");
+        desktop.click("Forwarding");
+        connect
+    }
+    fn running(desktop: &mut Desktop) -> Connect {
+        let connect = forwards(desktop);
+        desktop.click(&format!("Start {DATABASE}"));
+        desktop.click(&format!("Start {PREVIEW}"));
+        let orders = Shell { connect: connect.clone() }.asked(desktop).forwards;
+        let [Order::Start(first), Order::Start(second)] = &orders[..] else { panic!() };
+        let state = State::Running { connections: 2, problem: None };
+        desktop.report(&connect, Progress::Forward(first.id.clone(), state));
+        let reason = "The server refused to listen at 0.0.0.0:8080. Something may listen there \
+                      already, or the server does not allow it.";
+        desktop
+            .report(&connect, Progress::Forward(second.id.clone(), State::Failed(reason.into())));
+        connect
+    }
+    fn statistics(desktop: &mut Desktop) {
+        let connect = desktop.open("build");
+        desktop.print(&connect, "\x1b[1;32mdev@build\x1b[0m:\x1b[1;34m~\x1b[0m$ ");
+        let system = Report::System("Linux 6.8.0-45-generic".into());
+        desktop.report(&connect, Progress::Metrics(system));
+        for second in 0..240 {
+            desktop.skip(Duration::from_secs(if second == 100 { 30 } else { 1 }));
+            desktop.report(&connect, Progress::Metrics(Report::Sample(sample(second))));
+        }
+    }
+    vec![
+        ("forwards", with_two_forwards, |desktop| drop(running(desktop))),
+        ("forwards-light", light, |desktop| {
+            running(desktop);
+            desktop.click("Split");
+            desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
+        }),
+        ("forwards-small", small, |desktop| {
+            running(desktop);
+            desktop.click("Split");
+            desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
+        }),
+        ("statistics-small", small, |desktop| {
+            statistics(desktop);
+            desktop.click("Show charts");
+            desktop.click("Split");
+            desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
+        }),
+        ("forwards-none", without_forwards, |desktop| drop(forwards(desktop))),
+        ("forwards-form", Options::default, |desktop| {
+            forwards(desktop);
+            desktop.click("New forward");
+            desktop.click("The server");
+            desktop.replace("Address", "0.0.0.0");
+            desktop.click("Save");
+        }),
+        ("statistics", Options::default, statistics),
+        ("statistics-charts", Options::default, |desktop| {
+            statistics(desktop);
+            desktop.click("Show charts");
+        }),
+        ("statistics-charts-light", light, |desktop| {
+            statistics(desktop);
+            desktop.click("Show charts");
+            desktop.click("Files");
+        }),
+        ("statistics-waiting", Options::default, |desktop| drop(desktop.open("build"))),
+        ("statistics-unavailable", Options::default, |desktop| {
+            let connect = desktop.open("build");
+            let reason = "They need a Linux server. This one is FreeBSD.";
+            desktop.report(&connect, Progress::Metrics(Report::Unavailable(reason.into())));
+        }),
+    ]
+}

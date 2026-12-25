@@ -1,0 +1,47 @@
+//! The icons RuneDesk has always used, as SVG files egui can tint. The key is
+//! redrawn, because its old outline crossed itself and filled in, and the file,
+//! the upload, the activity and the keyboard are new.
+
+fastframe_icons::icons! {
+    /// Every icon the buttons, tabs and menus draw.
+    pub enum Icon {
+        prefix: "runedesk-",
+        directory: "../../assets/icons/",
+        Activity => "activity",
+        Bolt => "bolt",
+        Check => "check",
+        ChevronDown => "chevron-down",
+        ChevronLeft => "chevron-left",
+        ChevronRight => "chevron-right",
+        ChevronUp => "chevron-up",
+        Clock => "clock",
+        Close => "close",
+        Copy => "copy",
+        Edit => "edit",
+        Eye => "eye",
+        File => "file",
+        Filter => "filter",
+        Folder => "folder",
+        Forward => "forward",
+        Fullscreen => "fullscreen",
+        Globe => "globe",
+        Key => "key",
+        Keyboard => "keyboard",
+        Link => "link",
+        Lock => "lock",
+        Minus => "minus",
+        Monitor => "monitor",
+        More => "more",
+        Plus => "plus",
+        Refresh => "refresh",
+        Search => "search",
+        Settings => "settings",
+        Shield => "shield",
+        Split => "split",
+        Star => "star",
+        StarFilled => "star-filled",
+        Terminal => "terminal",
+        Trash => "trash",
+        Upload => "upload",
+    }
+}

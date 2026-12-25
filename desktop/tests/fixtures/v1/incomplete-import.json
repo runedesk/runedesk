@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "sessions": [
+    {
+      "name": "bastion",
+      "protocol": "SSH",
+      "host": "bastion.example",
+      "port": 22,
+      "authMethod": "password",
+      "group": "Imported",
+      "tags": ["ssh-config"],
+      "favorite": false,
+      "id": "01J0000000000000000MPRTED1",
+      "createdAt": 1717200000000,
+      "updatedAt": 1717200000000
+    },
+    {
+      "name": "jump",
+      "protocol": "SSH",
+      "host": "198.51.100.7",
+      "port": 2200,
+      "username": "dev",
+      "authMethod": "key",
+      "group": "Imported",
+      "tags": ["ssh-config"],
+      "favorite": false,
+      "sshOptions": { "keyPath": "/home/dev/.ssh/id_fixture" },
+      "id": "01J0000000000000000MPRTED2",
+      "createdAt": 1717200000001,
+      "updatedAt": 1717200000001
+    }
+  ],
+  "credentials": [],
+  "vault": {}
+}

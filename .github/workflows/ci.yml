@@ -1,0 +1,118 @@
+name: Tests
+
+# Checks the app in desktop/. It has read-only access and publishes nothing.
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+  # Packages runs the same checks before it collects a release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: desktop
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    # Without a cache, Windows needs about 45.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build packages
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config libasound2-dev libdbus-1-dev
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+          key: rust-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+
+      # rustup installs the pinned toolchain from rust-toolchain.toml.
+      - run: rustup show
+      - run: cargo fmt --all -- --check
+      - run: cargo check --locked --all-targets
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # One run shows everything that fails.
+      - run: cargo test --locked --all-targets --no-fail-fast
+
+      # The steps below start the real keyring, a real server and the real
+      # window. The runner is a disposable machine with no RuneDesk data of
+      # anyone's.
+      # They go to whatever window is in front.
+      - name: Press keys for a remote desktop
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: cargo test --locked --test real_keyboard -- --ignored
+
+      - name: Install a keyring and a virtual screen
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get install -y --no-install-recommends
+          dbus gnome-keyring xvfb xauth x11-utils
+          libegl1 libgl1 libgl1-mesa-dri libx11-xcb1 libxcursor1 libxi6
+          libxkbcommon-x11-0 libxrender1
+
+      - name: Save a secret in GNOME Keyring
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          TEST: the_system_store_keeps_a_long_key_across_restarts
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            # Creates the login keyring with this password and unlocks it.
+            gnome-keyring-daemon --components=secrets --daemonize --unlock \
+              <<< synthetic > /dev/null
+            cargo test --locked --test vault -- --ignored --exact "$TEST"
+          ' | tee "$RUNNER_TEMP/keyring.log"
+          # A renamed test would otherwise pass by not running at all.
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/keyring.log"
+
+      # Its own server for this account, which only knows a key made for it.
+      - name: Work with OpenSSH
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          command -v /usr/sbin/sshd || sudo apt-get install -y --no-install-recommends openssh-server
+          bash tests/openssh.sh cargo test --locked --test openssh -- --ignored \
+            | tee "$RUNNER_TEMP/openssh.log"
+          # Otherwise renamed tests would pass by not running at all.
+          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/openssh.log"
+
+      - name: Open the window on a virtual screen
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        env:
+          XDG_DATA_HOME: ${{ runner.temp }}/data
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a -s '-screen 0 1440x900x24' bash tests/smoke.sh target/debug/runedesk
+      - run: cargo build --locked --release

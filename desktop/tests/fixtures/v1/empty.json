@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "sessions": [],
+  "credentials": [],
+  "settings": {
+    "accent": "purple",
+    "theme": "dark",
+    "autoLockMinutes": 15,
+    "requireOSAuth": true,
+    "terminalFont": "Geist Mono",
+    "terminalFontSize": 13,
+    "copyOnSelect": true,
+    "pasteNewlineConfirm": true
+  },
+  "vault": {}
+}

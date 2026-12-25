@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "sessions": [
+    {
+      "name": "first",
+      "protocol": "SSH",
+      "host": "first.example",
+      "port": 22,
+      "username": "dev",
+      "authMethod": "password",
+      "tags": [],
+      "favorite": false,
+      "id": "01J0000000000000000DVPE001",
+      "createdAt": 1717200000000,
+      "updatedAt": 1717200000000
+    },
+    {
+      "name": "second",
+      "protocol": "SSH",
+      "host": "second.example",
+      "port": 22,
+      "username": "dev",
+      "authMethod": "password",
+      "tags": [],
+      "favorite": false,
+      "id": "01J0000000000000000DVPE001",
+      "createdAt": 1717200001000,
+      "updatedAt": 1717200001000
+    }
+  ],
+  "credentials": [],
+  "vault": {}
+}

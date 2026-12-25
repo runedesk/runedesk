@@ -1,0 +1,14 @@
+*.log
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+.env
+.env.*
+
+# The key that signs releases never belongs here.
+*.pem
+
+# Build output
+/desktop/target/
+*.exe

@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "sessions": [],
+  "credentials": [],
+  "settings": {
+    "accent": "violet",
+    "theme": "light",
+    "autoLockMinutes": 15,
+    "requireOSAuth": true,
+    "terminalFont": "Geist Mono",
+    "terminalFontSize": 13,
+    "copyOnSelect": true,
+    "pasteNewlineConfirm": true
+  },
+  "vault": {},
+  "knownHosts": [
+    {
+      "host": "build.example",
+      "port": 22,
+      "algo": "ssh-ed25519",
+      "fingerprint": "AAAAC3NzaC1lZDI1NTE5AAAAIFixtureFixtureFixtureFixtureFixtureFixt",
+      "verifiedAt": 1717200000000
+    },
+    {
+      "host": "build.example",
+      "port": 2222,
+      "algo": "ssh-rsa",
+      "fingerprint": "AAAAB3NzaC1yc2EAAAADAQABAAABgQDFixtureFixtureFixtureFixtureFixtu",
+      "verifiedAt": 1717200000000
+    },
+    {
+      "host": "2001:db8::25",
+      "port": 22,
+      "algo": "ecdsa-sha2-nistp256",
+      "fingerprint": "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFixtureFixtureFixtureFixtureFixtu",
+      "verifiedAt": 1717200001000
+    }
+  ]
+}

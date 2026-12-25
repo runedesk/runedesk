@@ -1,0 +1,288 @@
+name: Packages
+
+# Builds the installer and the packages, and tries each one on a new system, but not the app
+# for the Mac. For a tag, it collects them in a draft of a release. Nobody sees a draft, and
+# no copy of RuneDesk accepts one: a maintainer signs and publishes it. docs/building.md
+# says how.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'desktop/packaging/**'
+      - 'desktop/build.rs'
+      - 'desktop/src/identity.rs'
+      - 'desktop/tests/smoke.sh'
+      - '.github/workflows/packages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_ABOUT: https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3
+
+jobs:
+  # Pull requests and main have these checks of their own. A tag can be anywhere.
+  check:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: packages-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: packages-${{ runner.os }}-
+
+      # The last two are only for the check below: Mesa draws without a graphics card.
+      - name: Get the tools
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfL -o about.tar.gz "$CARGO_ABOUT-x86_64-pc-windows-msvc.tar.gz"
+          curl -sSfL -o inno.exe https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          curl -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z
+          curl -sSfL -o old.exe https://github.com/runedesk/runedesk-releases/releases/download/v0.1.24/RuneDesk-0.1.24-x64.exe
+          sha256sum -c <<'END'
+          9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02  about.tar.gz
+          a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c  inno.exe
+          c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08  mesa.7z
+          b34adb2c46fcabec6d79a1c8095ed09f8defdc2c0dd5ac957945d85405c4d2f2  old.exe
+          END
+          mkdir about mesa
+          tar -xzf about.tar.gz -C about --strip-components 1
+          7z e -y -omesa mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll
+          ls -l about mesa
+
+      - name: Install Inno Setup
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'inno'
+          $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$folder"
+          $setup = Start-Process "$env:RUNNER_TEMP/inno.exe" $silent -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup: $($setup.ExitCode)" }
+
+      - name: Build the installer
+        run: >-
+          desktop/packaging/windows/package.ps1
+          -CargoAbout "$env:RUNNER_TEMP/about/cargo-about.exe"
+          -InnoSetup "$env:RUNNER_TEMP/inno/ISCC.exe"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            desktop/target/packages/*-setup.exe
+            desktop/target/packages/*-msvc.zip
+          if-no-files-found: error
+          retention-days: 3
+
+      # The runner is a disposable machine with no RuneDesk data of anyone's.
+      - name: Install it, open its window and remove it
+        timeout-minutes: 5
+        run: |
+          $installer = Get-Item desktop/target/packages/runedesk-app-*-setup.exe
+          $installer.Name -match '-v(.+)-x86_64' | Out-Null
+          desktop/packaging/windows/check.ps1 "$env:RUNNER_TEMP/old.exe" $installer.FullName $Matches[1] "$env:RUNNER_TEMP/mesa"
+
+  linux:
+    name: Linux packages
+    # The oldest one there is. What it builds needs glibc 2.35 or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config libasound2-dev libdbus-1-dev
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: packages-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: packages-${{ runner.os }}-
+
+      - name: Get the tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfL -o about.tar.gz "$CARGO_ABOUT-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL -o nfpm.tar.gz https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          curl -sSfL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -sSfL -o runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'END'
+          3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  about.tar.gz
+          494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  nfpm.tar.gz
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          END
+          mkdir tools
+          tar -xzf about.tar.gz -C tools --strip-components 1 --wildcards '*/cargo-about'
+          tar -xzf nfpm.tar.gz -C tools nfpm
+          install -m 755 appimagetool tools/
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+
+      - name: Build the packages
+        id: build
+        env:
+          RUNTIME: ${{ runner.temp }}/runtime
+        run: |
+          bash desktop/packaging/linux/package.sh
+          version=$(ls desktop/target/packages/*.deb | sed -E 's/.*runedesk-app-(.+)-amd64.*/\1/')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: desktop/target/packages/*
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    name: App for the Mac
+    # No Mac is needed to build it, and nothing here tries it on one.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          clang-15 llvm-15 icnsutils imagemagick zip
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: packages-macos-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: packages-macos-
+
+      - name: Get the tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfL -o about.tar.gz "$CARGO_ABOUT-x86_64-unknown-linux-musl.tar.gz"
+          curl -sSfL -o zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          curl -sSfL -o rcodesign.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          sha256sum -c <<'END'
+          3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  about.tar.gz
+          70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  zig.tar.xz
+          dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  rcodesign.tar.gz
+          END
+          mkdir tools zig
+          tar -xzf about.tar.gz -C tools --strip-components 1 --wildcards '*/cargo-about'
+          tar -xzf rcodesign.tar.gz -C tools --strip-components 1 --wildcards '*/rcodesign'
+          tar -xJf zig.tar.xz -C zig --strip-components 1
+          bash "$GITHUB_WORKSPACE/desktop/packaging/macos/sdk.sh" zig sdk
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+          echo /usr/lib/llvm-15/bin >> "$GITHUB_PATH"
+
+      - name: Build the app
+        working-directory: desktop
+        env:
+          SDKROOT: ${{ runner.temp }}/sdk
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          bash packaging/macos/package.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: desktop/target/packages/*.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  try:
+    name: Try ${{ matrix.file }} on ${{ matrix.system }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest and the newest ones that people use.
+          - { file: '*.deb', system: 'ubuntu:22.04' }
+          - { file: '*.deb', system: 'debian:trixie' }
+          - { file: '*.rpm', system: 'fedora:latest' }
+          - { file: '*.pkg.tar.zst', system: 'archlinux:latest' }
+          - { file: '*.AppImage', system: runner }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SYSTEM: ${{ matrix.system }}
+      FILE: ${{ matrix.file }}
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: packages
+      - run: |
+          package=$(cd packages && echo $FILE)
+          if [[ $SYSTEM == runner ]]; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils \
+                  libegl1 libgl1 libgl1-mesa-dri libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
+              bash desktop/packaging/linux/check.sh "$PWD/packages/$package" "$VERSION"
+          else
+              docker run --rm -v "$PWD:/work:ro" "$SYSTEM" \
+                  bash /work/desktop/packaging/linux/check.sh "/work/packages/$package" "$VERSION"
+          fi
+
+  collect:
+    name: Collect the release
+    needs: [check, windows, linux, macos, try]
+    # Without a tag, the checks are skipped.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only this job can write, and only the last step does.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - run: bash desktop/packaging/collect.sh packages
+      - name: Make a draft of the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          kind=()
+          if [[ $TAG == *-* ]]; then kind=(--prerelease); fi
+          gh release create "$TAG" packages/* --repo "$GITHUB_REPOSITORY" --draft \
+              --verify-tag --title "RuneDesk ${TAG#v}" --generate-notes "${kind[@]}"

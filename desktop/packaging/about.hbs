@@ -1,0 +1,12 @@
+RuneDesk contains the work of many others. These are their licences.
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}{{#if crate.repository}} - {{crate.repository}}{{/if}}
+{{/each}}
+================================================================================
+
+{{{text}}}
+{{/each}}

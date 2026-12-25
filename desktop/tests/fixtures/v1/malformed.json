@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "sessions": [
+    {
+      "name": "truncated",
+      "protocol": "SSH",
+      "host": "trunc
