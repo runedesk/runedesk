@@ -61,6 +61,7 @@ pub async fn carry(mut socket: TcpStream, channel: Channel<Msg>, mut backlog: Ba
             if from_socket.read_buf(&mut part).await? == 0 {
                 break;
             }
+            backlog.adding();
             to_server.data_bytes(part.freeze()).await.map_err(io::Error::other)?;
         }
         to_server.eof().await.map_err(io::Error::other)?;

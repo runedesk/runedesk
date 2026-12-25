@@ -517,9 +517,9 @@ fn keys_do_not_wait_behind_what_programs_send() {
     std::thread::sleep(Duration::from_secs(1));
     let (before, started) = (server.arrived(), Instant::now());
     expect_shell(&client, &attempt, "still here");
-    // The server allows them to send 134 MB. The system holds some megabytes by itself.
+    // The server allows them to send 134 MB, and the system holds some by itself.
     let ahead = server.arrived() - before;
-    assert!(ahead < 20_000_000, "{ahead} bytes came first, in {:?}", started.elapsed());
+    assert!(ahead < 5_000_000, "{ahead} bytes came first, in {:?}", started.elapsed());
 }
 
 #[test]
