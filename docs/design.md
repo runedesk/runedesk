@@ -208,7 +208,7 @@ What works, and how that is known. The test server is the one from the IronRDP p
 - The end of the shell leaves its output in the tab, with **Start again**. Closing the tab ends the shell.
 - It has no files, forwards or statistics, because there is no server.
 - RuneDesk 0.1 has no such sessions, so a file from it that holds one is refused like any other unknown protocol.
-- Tests start a real shell on Windows and on Linux. On a Mac nobody has tried it.
+- Tests start a real shell on Windows, on Linux and on a Mac.
 
 ## SSH keys on a security key
 
@@ -245,7 +245,7 @@ There is one lock for everything, and no separate vault with a lock of its own.
 
 ## RuneDesk on a Mac
 
-The same program is built for the Mac as well. **Nobody has opened it on one yet**, so it is an experiment.
+The same program is built for the Mac as well. It opens on Macs with both processors, but **nobody has used it on one yet**, so it is an experiment. Some automatic tests still fail there: a very long paste into a terminal on the Mac, a second start while RuneDesk runs, and some port forwards.
 
 - Saved secrets are in the login keychain. macOS asks for consent after each new version, because without a certificate it takes every version for another program.
 - Touch ID or the password of the account verifies people.
@@ -260,7 +260,7 @@ The tests use the real interface without a window, real servers on the same comp
 
 - **On Windows:** Windows Hello, a real passkey and a real security key, the sound of a remote desktop, and moving the window to a monitor with another scale.
 - **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
-- **On a Mac:** whether the app opens at all, on both processors, and then everything else.
+- **On a Mac:** everything beyond opening the window.
 - A screen reader, and hours of use without a break.
 
 Reports about any of these are very welcome, also when it simply works.

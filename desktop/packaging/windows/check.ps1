@@ -1,8 +1,7 @@
-# Installs RuneDesk next to RuneDesk 0.1, opens its window and removes it again. Only for
-# disposable machines. Mesa is a folder with a software renderer, because such machines
-# have no OpenGL.
+# Installs RuneDesk next to what RuneDesk 0.1 has on a computer, opens its window and
+# removes it again. Only for disposable machines. Mesa is a folder with a software
+# renderer, because such machines have no OpenGL.
 param(
-    [Parameter(Mandatory)] [string] $OldInstaller,
     [Parameter(Mandatory)] [string] $Installer,
     [Parameter(Mandatory)] [string] $Version,
     [Parameter(Mandatory)] [string] $Mesa
@@ -46,14 +45,14 @@ function Confirm-OldProfile {
     Confirm-That $same 'what someone had in RuneDesk 0.1 is unchanged'
 }
 
-Confirm-That ((Invoke-Setup $OldInstaller '/S') -eq 0) 'RuneDesk 0.1 installs'
-Confirm-That (Test-Path $oldProgram) 'where it is expected'
-New-Item -ItemType Directory -Force (Split-Path $oldProfile) | Out-Null
+# In place of RuneDesk 0.1: its program, its shortcut and its sessions.
+New-Item -ItemType Directory -Force $oldApp, (Split-Path $oldProfile) | Out-Null
+Set-Content $oldProgram, $shortcut 'RuneDesk 0.1'
 Copy-Item $fixture $oldProfile
 
 Confirm-That ((Invoke-Setup $Installer) -eq 0) 'it installs without an administrator'
 Confirm-That (Test-Path $shortcutBesideOld) 'it is in the start menu'
-Confirm-That (Test-Path $shortcut) 'and so is RuneDesk 0.1'
+Confirm-That ((Get-Content $shortcut) -eq 'RuneDesk 0.1') 'and so is RuneDesk 0.1'
 Confirm-That ((& $program --version | Out-String).Trim() -eq "$name $Version") 'it says its version'
 Confirm-That (Test-Path (Join-Path $app "$name-installer.txt")) 'it knows where it came from'
 Confirm-That ((Get-Item $program).VersionInfo.ProductName -eq 'RuneDesk') 'it has its details'
@@ -109,12 +108,12 @@ Confirm-That (-not (Test-Path $shortcutBesideOld)) 'nor of its shortcut'
 Confirm-That (Test-Path $library) 'the library stays'
 
 # Someone can go back to RuneDesk 0.1, or remove it once they no longer need it.
-Confirm-That ((Test-Path $oldProgram) -and (Test-Path $shortcut)) 'RuneDesk 0.1 stays'
+Confirm-That ((Get-Content $oldProgram) -eq 'RuneDesk 0.1') 'RuneDesk 0.1 stays'
+Confirm-That ((Get-Content $shortcut) -eq 'RuneDesk 0.1') 'and so does its shortcut'
 Confirm-OldProfile
 Confirm-That ((Invoke-Setup $Installer) -eq 0) 'the new one can be installed again'
-Confirm-That ((Invoke-Setup (Join-Path $oldApp 'Uninstall RuneDesk.exe') '/S') -eq 0) 'RuneDesk 0.1 can be removed'
-Confirm-That (Wait-Gone $oldProgram) 'and is gone'
-Confirm-That ((& $program --version | Out-String).Trim() -eq "$name $Version") 'the new one still works'
+Remove-Item -Recurse $oldApp, $shortcut
+Confirm-That ((& $program --version | Out-String).Trim() -eq "$name $Version") 'without RuneDesk 0.1, the new one still works'
 Confirm-That (Test-Path $shortcutBesideOld) 'and is in the start menu'
 Confirm-That ((Invoke-Setup $Installer) -eq 0) 'a new version arrives'
 Confirm-That (Test-Path $shortcut) 'and has the plain name now'

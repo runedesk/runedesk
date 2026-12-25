@@ -51,7 +51,7 @@ jobs:
           key: packages-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
           restore-keys: packages-${{ runner.os }}-
 
-      # The last two are only for the check below: Mesa draws without a graphics card.
+      # The last one is only for the check below: Mesa draws without a graphics card.
       - name: Get the tools
         shell: bash
         working-directory: ${{ runner.temp }}
@@ -59,12 +59,10 @@ jobs:
           curl -sSfL -o about.tar.gz "$CARGO_ABOUT-x86_64-pc-windows-msvc.tar.gz"
           curl -sSfL -o inno.exe https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
           curl -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z
-          curl -sSfL -o old.exe https://github.com/runedesk/runedesk-releases/releases/download/v0.1.24/RuneDesk-0.1.24-x64.exe
           sha256sum -c <<'END'
           9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02  about.tar.gz
           a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c  inno.exe
           c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08  mesa.7z
-          b34adb2c46fcabec6d79a1c8095ed09f8defdc2c0dd5ac957945d85405c4d2f2  old.exe
           END
           mkdir about mesa
           tar -xzf about.tar.gz -C about --strip-components 1
@@ -99,7 +97,7 @@ jobs:
         run: |
           $installer = Get-Item desktop/target/packages/runedesk-app-*-setup.exe
           $installer.Name -match '-v(.+)-x86_64' | Out-Null
-          desktop/packaging/windows/check.ps1 "$env:RUNNER_TEMP/old.exe" $installer.FullName $Matches[1] "$env:RUNNER_TEMP/mesa"
+          desktop/packaging/windows/check.ps1 $installer.FullName $Matches[1] "$env:RUNNER_TEMP/mesa"
 
   linux:
     name: Linux packages

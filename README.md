@@ -23,9 +23,9 @@ Every server has to be trusted once, by its fingerprint. A key that changes bloc
 | --- | --- |
 | Windows 10 and 11, x64 | All tests pass on Windows 11. Nobody has tried Windows 10 |
 | Ubuntu 22.04, Debian 12, Fedora 36, Arch or newer, x86_64 | All tests pass on Ubuntu 22.04, and each package installs and opens its window. Nobody has used it on a real desktop yet |
-| macOS 11 or newer, Apple and Intel processors | An experiment: nobody has opened it on a Mac yet. Without passkeys and security keys |
+| macOS 11 or newer, Apple and Intel processors | An experiment: it opens on Macs with both processors, but nobody has used it on one yet. Without passkeys and security keys |
 
-[What nobody has proven yet](docs/design.md#what-nobody-has-proven-yet) lists the gaps. The largest ones: Windows Hello and real security keys, Wayland, and everything on a Mac.
+[What nobody has proven yet](docs/design.md#what-nobody-has-proven-yet) lists the gaps. The largest ones: Windows Hello and real security keys, Wayland, and most things on a Mac.
 
 ## Install
 
@@ -55,7 +55,7 @@ The first start finds the old sessions and offers to import them. It only reads 
 - **Every server has to be trusted again.** RuneDesk 0.1 did not check keys well enough to rely on them.
 - **Going back works at any time.** RuneDesk 0.1 still has everything from the day of the import. What was changed in the new app since then stays there.
 
-[Moving from RuneDesk 0.1](docs/design.md#moving-from-runedesk-01) has the details. The last version of the old app stays on [its own page](https://github.com/runedesk/runedesk-releases/releases/tag/v0.1.24).
+[Moving from RuneDesk 0.1](docs/design.md#moving-from-runedesk-01) has the details. The old app gets no new versions.
 
 ## If something goes wrong
 

@@ -16,7 +16,7 @@ They all end up in `packages` below Cargo's target folder.
 
 The app for the Mac is made without Apple's SDK, because that may only be used on a Mac. Whether it asks a library of the Mac for something that is not there only shows when the app runs. [`ci.yml`](../.github/workflows/ci.yml) also builds it on a Mac, with the SDK.
 
-[`packages.yml`](../.github/workflows/packages.yml) builds all of them with checked downloads, and then tries every package for Windows and Linux on a new system: it installs it, opens the window, and removes it. It also opens the app on Macs with an Apple and an Intel processor, and keeps a picture of the screen. As long as that is an experiment, it does not hold up a release. On Windows it also installs and removes RuneDesk 0.1.24, to see that neither one touches the other. It runs for pull requests that change the packaging, by hand, and for tags that start with `v`.
+[`packages.yml`](../.github/workflows/packages.yml) builds all of them with checked downloads, and then tries every package for Windows and Linux on a new system: it installs it, opens the window, and removes it. It also opens the app on Macs with an Apple and an Intel processor, and keeps a picture of the screen. As long as that is an experiment, it does not hold up a release. On Windows it also checks that RuneDesk leaves alone what RuneDesk 0.1 has there. It runs for pull requests that change the packaging, by hand, and for tags that start with `v`.
 
 `packaging/windows/check.ps1`, `packaging/linux/check.sh` and `packaging/macos/check.sh` are only for machines that nobody uses, because they install RuneDesk or open it with the data of the account.
 
