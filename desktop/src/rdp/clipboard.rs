@@ -48,8 +48,9 @@ struct State {
     /// Whether the clipboard over there is the one from here. Otherwise somebody has
     /// copied something over there since.
     is_ours: bool,
-    /// What the server was asked for and has not sent yet, in this order.
-    owed: VecDeque<ClipboardFormatId>,
+    /// What the server was asked for and has not sent yet, in this order. `None` is no
+    /// longer wanted, because something newer was copied here.
+    owed: VecDeque<Option<ClipboardFormatId>>,
 }
 
 impl Clipboard {
@@ -66,6 +67,7 @@ impl Clipboard {
         if !concerns_server {
             return;
         }
+        state.owed.iter_mut().for_each(|owed| *owed = None);
         state.is_new = true;
         if state.is_open {
             self.announce(&mut state);
@@ -141,26 +143,25 @@ impl CliprdrBackend for Clipboard {
         // Cells of a table are both. As text they can be pasted anywhere.
         let is_there = |wanted: &ClipboardFormatId| formats.iter().any(|it| it.id() == *wanted);
         if let Some(format) = [TEXT, PICTURE].into_iter().find(is_there) {
-            state.owed.push_back(format);
+            state.owed.push_back(Some(format));
             self.send(ClipboardMessage::SendInitiatePaste(format));
         }
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        let Some(format) = self.0.state.lock().owed.pop_front() else { return };
-        if response.is_error() {
-            return;
-        }
-        let clip = if format == PICTURE {
-            picture::decoded(response.data()).map(|picture| Clip::Picture(Arc::new(picture)))
-        } else {
+        let asked = self.0.state.lock().owed.front().copied().flatten();
+        let clip = asked.filter(|_| !response.is_error()).and_then(|format| {
+            if format == PICTURE {
+                let picture = picture::decoded(response.data())?;
+                return Some(Clip::Picture(Arc::new(picture)));
+            }
             let text = decoded(response.data());
             (!text.is_empty()).then(|| Clip::Text(Secret::new(text)))
-        };
-        let Some(clip) = clip else { return };
+        });
         let mut state = self.0.state.lock();
-        // Somebody may have copied something here since the server was asked.
-        if !state.is_ours {
+        // Reading a large picture takes a while, so this may have changed.
+        let is_wanted = state.owed.pop_front().flatten().is_some();
+        if let Some(clip) = clip.filter(|_| is_wanted) {
             state.clip = Some(clip.clone());
             drop(state);
             (self.0.copied)(clip);
@@ -241,12 +242,26 @@ mod tests {
         let log = copied.clone();
         let mut clipboard = Clipboard::new(server, move |clip| log.lock().push(clip));
         clipboard.on_ready();
+        let answer = |clipboard: &mut Clipboard, text| {
+            let text = OwnedFormatDataResponse::new_unicode_string(text);
+            clipboard.on_format_data_response(text);
+        };
         clipboard.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
         let newer = Clip::Text(Secret::new("from here".to_owned()));
         clipboard.offer(Some(newer.clone()));
-        clipboard.on_format_data_response(OwnedFormatDataResponse::new_unicode_string("older"));
-        assert_eq!(clipboard.0.state.lock().clip, Some(newer), "the server gets it when it asks");
+        answer(&mut clipboard, "older");
+        assert_eq!(clipboard.0.state.lock().clip, Some(newer.clone()), "the server can ask for it");
         assert_eq!(*copied.lock(), [], "and the clipboard here keeps it");
+
+        // Nor does it come back once the newer one is gone.
+        clipboard.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        clipboard.offer(Some(newer));
+        clipboard.offer(None);
+        clipboard.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        answer(&mut clipboard, "older");
+        assert_eq!(*copied.lock(), []);
+        answer(&mut clipboard, "newest");
+        assert_eq!(*copied.lock(), [Clip::Text(Secret::new("newest".to_owned()))]);
     }
 
     #[test]
