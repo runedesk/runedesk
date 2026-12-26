@@ -12,6 +12,7 @@ on:
     paths:
       - 'desktop/packaging/**'
       - 'desktop/build.rs'
+      - 'desktop/src/platform/phone/**'
       - 'desktop/src/identity.rs'
       - 'desktop/tests/smoke.sh'
       - 'desktop/tests/window.swift'
@@ -284,9 +285,178 @@ jobs:
                   bash /work/desktop/packaging/linux/check.sh "/work/packages/$package" "$VERSION"
           fi
 
+  android:
+    name: App for Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: packages-android-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: packages-android-
+
+      - name: Get the tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfL -o about.tar.gz "$CARGO_ABOUT-x86_64-unknown-linux-musl.tar.gz"
+          sha256sum -c <<'END'
+          3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  about.tar.gz
+          END
+          mkdir tools
+          tar -xzf about.tar.gz -C tools --strip-components 1 --wildcards '*/cargo-about'
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+
+      # The machine has the tools of Android, and has agreed to their terms.
+      - name: Build the app
+        working-directory: desktop
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          bash packaging/android/package.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: desktop/target/packages/*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  try-android:
+    name: Try the app on Android ${{ matrix.version.name }}
+    needs: android
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest one that RuneDesk is for, and a new one.
+        version: [{ api: 30, name: 11 }, { api: 36, name: 16 }]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: android
+          path: packages
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick
+      - name: Start a phone
+        timeout-minutes: 10
+        env:
+          IMAGE: system-images;android-${{ matrix.version.api }};google_apis;x86_64
+          # The tool that makes a phone and the one that starts it look in different places.
+          ANDROID_AVD_HOME: ${{ runner.temp }}/phones
+        run: |
+          sudo chmod 666 /dev/kvm
+          mkdir "$ANDROID_AVD_HOME"
+          tools=$ANDROID_HOME/cmdline-tools/latest/bin
+          (yes || true) | "$tools/sdkmanager" --install emulator "$IMAGE" > /dev/null
+          echo no | "$tools/avdmanager" create avd --name phone --package "$IMAGE" --device pixel_6
+          log=$RUNNER_TEMP/emulator.txt
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim \
+              -no-snapshot -gpu swiftshader_indirect > "$log" 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+              'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done' \
+              || { cat "$log"; exit 1; }
+      - run: |
+          app=$(ls packages/*.apk)
+          version=$(basename "$app" -android.apk)
+          bash desktop/packaging/android/check.sh "$app" "${version#runedesk-app-}" \
+              "$RUNNER_TEMP/screen.png"
+      # For somebody to look at, also if it failed.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-android-${{ matrix.version.name }}
+          path: ${{ runner.temp }}/screen.png
+          retention-days: 14
+
+  ios:
+    name: App for the iPhone
+    # A program built with Xcode 27 has to start in another way than winit does.
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: packages-ios-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: packages-ios-
+
+      - name: Get the tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfL -o about.tar.gz "$CARGO_ABOUT-aarch64-apple-darwin.tar.gz"
+          shasum -a 256 -c <<'END'
+          45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349  about.tar.gz
+          END
+          mkdir tools
+          tar -xzf about.tar.gz -C tools --strip-components 1
+          echo "$PWD/tools" >> "$GITHUB_PATH"
+
+      - name: Build the app
+        working-directory: desktop
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          bash packaging/ios/package.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: desktop/target/packages/*.ipa
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator
+          path: desktop/target/packages/*-simulator.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  try-ios:
+    name: Try the app in the simulator of an iPhone
+    needs: ios
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ios-simulator
+          path: packages
+      - run: |
+          app=$(ls packages/*.zip)
+          version=$(basename "$app" -ios-simulator.zip)
+          bash desktop/packaging/ios/check.sh "$app" "${version#runedesk-app-}" \
+              "$RUNNER_TEMP/screen.png"
+      # For somebody to look at, also if it failed.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-ios
+          path: ${{ runner.temp }}/screen.png
+          retention-days: 14
+
   collect:
     name: Collect the release
-    needs: [check, windows, linux, macos, try]
+    needs: [check, windows, linux, macos, android, ios, try, try-android, try-ios]
     # Without a tag, the checks are skipped.
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
@@ -300,8 +470,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          # Not the pictures of the Macs.
-          pattern: '{windows,linux,macos}'
+          # Not the pictures, and not the app for the simulator.
+          pattern: '{windows,linux,macos,android,ios}'
           path: packages
           merge-multiple: true
       - run: bash desktop/packaging/collect.sh packages

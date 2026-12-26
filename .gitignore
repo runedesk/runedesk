@@ -6,8 +6,10 @@ Thumbs.db
 .env
 .env.*
 
-# The key that signs releases never belongs here.
+# The keys that sign releases never belong here. The certificate is the public half of one.
 *.pem
+*.pk8
+!/desktop/packaging/android/certificate.pem
 
 # Build output
 /desktop/target/

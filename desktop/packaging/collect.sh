@@ -22,6 +22,8 @@ runedesk-app-$version-amd64.deb
 runedesk-app-$version-x86_64.rpm
 runedesk-app-$version-x86_64.pkg.tar.zst
 runedesk-app-$version-macos-universal.zip
+runedesk-app-$version-android.apk
+runedesk-app-$version-ios.ipa
 END_OF_LIST
 )
 cd "$folder"

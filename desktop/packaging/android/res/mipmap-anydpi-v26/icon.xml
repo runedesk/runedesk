@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/background" />
+    <!-- Launchers cut a shape of their own out of it, which can be a circle. -->
+    <foreground>
+        <inset android:drawable="@drawable/letter" android:inset="15%" />
+    </foreground>
+</adaptive-icon>
