@@ -4,6 +4,8 @@ SSH, files over SFTP, and remote desktops (RDP) in one window, for Windows, Linu
 
 RuneDesk is written in Rust and is open source, under the [Apache License 2.0](LICENSE).
 
+![RuneDesk with two open sessions. The terminal shows the containers and the log of a server, the files of the same folder are beside it, and a bar below shows how busy the server is.](docs/images/terminal-and-files.webp)
+
 ## What it does
 
 - **Terminals** with splits, search and a zoom for each tab. They sign in with a password, a key file, a login that several sessions share, or a key on a security key. A terminal on this computer opens with the + in the tabs.
@@ -16,6 +18,8 @@ RuneDesk is written in Rust and is open source, under the [Apache License 2.0](L
 - **Import** from RuneDesk 0.1, from an SSH config and from `known_hosts`, always with a look at the result first.
 
 Every server has to be trusted once, by its fingerprint. A key that changes blocks the connection until someone has looked at it.
+
+![The list of sessions in RuneDesk: SSH, SFTP and remote desktops, sorted into the folders Production, Staging and Homelab.](docs/images/sessions.webp)
 
 ## Which systems
 
