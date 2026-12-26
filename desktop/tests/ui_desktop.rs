@@ -650,9 +650,11 @@ fn everything_on_a_desktop_can_be_larger() {
         button(at, PointerButton::Primary, true),
         button(at, PointerButton::Primary, false),
     ] {
+        // Only one frame each, because a long press is no click.
         desktop.window.event(event);
-        desktop.window.run_ok();
+        desktop.window.step();
     }
+    desktop.window.run_ok();
     assert_eq!(wanted(&connect).scale, 175);
     assert!(heard(&desktop, &connect).contains(&"resized".to_owned()));
     assert!(tap(&mut desktop, &[KeyCode::KeyA]), "whoever clicks there types on");
