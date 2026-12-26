@@ -26,7 +26,45 @@ defaults:
     working-directory: desktop
 
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      only-docs: ${{ steps.files.outputs.only-docs }}
+    steps:
+      # A pull request merged into its base, and the base.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: files
+        if: github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          # Texts and pictures. Everything else can change the app, or how it is tested.
+          if ! grep -qvE '^docs/|^[^/]+\.md$' <<< "$files"; then
+            echo "only-docs=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # A merge waits for these two names, also where there is nothing to test.
+  docs:
+    name: check (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.only-docs == 'true'
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Only texts and pictures changed, so there is nothing to test."
+        working-directory: .
+
   check:
+    needs: changes
+    if: needs.changes.outputs.only-docs != 'true'
     strategy:
       fail-fast: false
       matrix:
