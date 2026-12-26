@@ -174,7 +174,7 @@ impl Attempt {
     /// A PIN is never saved. It is what a stolen security key still needs.
     async fn ask_pin(&mut self, name: &str, problem: Option<String>) -> Outcome<Secret> {
         let kind = SecretKind::Pin { key: name.to_owned() };
-        let request = SecretRequest { kind, problem, saved_but_locked: false, remember: None };
+        let request = SecretRequest { problem, ..SecretRequest::new(kind) };
         loop {
             match self.ask_secret(request.clone()).await? {
                 SecretAnswer::Given { mut values, .. } => {

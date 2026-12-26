@@ -8,8 +8,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep_until};
 
 use crate::librarian::{Desk, Request};
-use crate::model::host_port;
-use crate::runtime::{Connect, Input, Progress, Saved, SecretAnswer};
+use crate::model::{Session, host_port};
+use crate::runtime::{Connect, Input, Progress, Saved, SecretAnswer, Target};
 use crate::store::{SecretLink, SecretOwner};
 use crate::terminal::SharedTerminal;
 use crate::vault::{Secret, SecretError, VaultError};
@@ -46,13 +46,15 @@ pub type Outcome<T> = Result<T, Stop>;
 
 pub struct Attempt {
     pub connect: Connect,
-    /// `host:port`, for messages.
+    /// Which jump host this is about right now. `None` is the target.
+    at: Option<usize>,
+    /// `host:port` of the server this is about right now, for messages.
     pub address: String,
     pub inbox: UnboundedReceiver<Input>,
     pub desk: Desk,
     pub report: Report,
-    /// How long the server may take until people can work with it. Time spent
-    /// waiting for a person does not count.
+    /// How long each server may take until it is of use. Time spent waiting for a
+    /// person does not count.
     budget: Duration,
     pub deadline: Instant,
 }
@@ -65,13 +67,39 @@ impl Attempt {
         report: Report,
         budget: Duration,
     ) -> Self {
-        let address = host_port(&connect.session.fields.host, connect.session.fields.port);
+        let address = address_of(&connect.target);
         let deadline = Instant::now() + budget;
-        Self { connect, address, inbox, desk, report, budget, deadline }
+        Self { connect, at: None, address, inbox, desk, report, budget, deadline }
+    }
+
+    /// Goes on with one of the jump hosts, or with the target.
+    pub fn turn_to(&mut self, jump_host: Option<usize>) {
+        self.at = jump_host;
+        self.address = address_of(self.current());
+        self.deadline = Instant::now() + self.budget;
+    }
+
+    /// The server this is about right now.
+    pub fn current(&self) -> &Target {
+        self.at.map_or(&self.connect.target, |at| &self.connect.jump_hosts[at])
+    }
+
+    /// The same, unless it is the target.
+    fn jump_host(&self) -> Option<&Session> {
+        self.at.map(|_| &self.current().session)
+    }
+
+    /// How many jump hosts lead to that server.
+    pub fn jump_hosts_before(&self) -> usize {
+        self.at.unwrap_or(self.connect.jump_hosts.len())
     }
 
     pub fn stopped(&self, stop: Stop) {
         if let Stop::Failed(reason) = stop {
+            let reason = match self.jump_host() {
+                Some(jump_host) => format!("Jump host {}: {reason}", jump_host.fields.name),
+                None => reason,
+            };
             (self.report)(Progress::Failed(reason));
         }
     }
@@ -135,7 +163,7 @@ impl Attempt {
     pub fn save(&self, accepted: impl IntoIterator<Item = Candidate>) {
         for Candidate { value: secret, save_as } in accepted {
             if let Some(owner) = save_as {
-                let session = Box::new(self.connect.session.clone());
+                let session = Box::new(self.current().session.clone());
                 self.desk.send(Request::SaveSecret { session, owner, secret });
             }
         }
@@ -145,7 +173,7 @@ impl Attempt {
     pub async fn next(&mut self, asking: &mut Asking) -> Outcome<Candidate> {
         loop {
             if asking.chances > 0 {
-                let (desk, session) = (self.desk.clone(), self.connect.session.clone());
+                let (desk, session) = (self.desk.clone(), self.current().session.clone());
                 let owner = asking.saved.owner.clone();
                 // The system may ask someone to unlock its keyring first.
                 match self.person(desk.secret(session, owner)).await? {
@@ -177,7 +205,9 @@ impl Attempt {
         }
     }
 
-    pub async fn ask_secret(&mut self, request: SecretRequest) -> Outcome<SecretAnswer> {
+    /// Also tells the person if it is for a jump host.
+    pub async fn ask_secret(&mut self, mut request: SecretRequest) -> Outcome<SecretAnswer> {
+        request.jump_host = self.jump_host().cloned().map(Box::new);
         self.ask(Question::Secret(request), |input| match input {
             Input::Secret(answer) => Some(answer),
             _ => None,
@@ -216,10 +246,10 @@ impl Asking {
 
     pub fn request(&self) -> SecretRequest {
         SecretRequest {
-            kind: self.kind.clone(),
             problem: self.problem.clone(),
             saved_but_locked: self.chances > 0,
             remember: Some(self.remember),
+            ..SecretRequest::new(self.kind.clone())
         }
     }
 
@@ -231,6 +261,10 @@ impl Asking {
         }
         self.problem = Some(problem.into());
     }
+}
+
+fn address_of(target: &Target) -> String {
+    host_port(&target.session.fields.host, target.session.fields.port)
 }
 
 pub fn canceled() -> Stop {

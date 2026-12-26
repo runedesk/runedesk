@@ -27,15 +27,38 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Connect {
     pub connection: ConnectionId,
+    pub target: Target,
+    /// The servers that lead to the target, the first one first.
+    pub jump_hosts: Vec<Target>,
+    /// Where output goes. It outlives the attempt, so a retry goes on below.
+    pub terminal: SharedTerminal,
+    /// Where a remote desktop appears. This attempt is the only one that draws on it.
+    pub screen: SharedScreen,
+}
+
+/// One server, or this computer, and what it takes to get in.
+#[derive(Clone)]
+pub struct Target {
     /// The profile as it is now. Later edits do not reach this attempt.
     pub session: Session,
     pub sign_in: SignIn,
     /// What is on record for this address.
     pub known_hosts: Vec<KnownHost>,
-    /// Where output goes. It outlives the attempt, so a retry goes on below.
-    pub terminal: SharedTerminal,
-    /// Where a remote desktop appears. This attempt is the only one that draws on it.
-    pub screen: SharedScreen,
+}
+
+impl Target {
+    /// `Err` says what is missing from the profile.
+    pub fn of(session: &Session, library: &Library, home: &Path) -> Result<Self, String> {
+        let sign_in = SignIn::of(session, library, home)?;
+        let known_hosts = library.known_at(&session.fields.host, session.fields.port);
+        Ok(Self { session: session.clone(), sign_in, known_hosts })
+    }
+
+    /// The jump hosts that lead to a session, the first one first.
+    pub fn route(session: &Session, library: &Library, home: &Path) -> Result<Vec<Self>, String> {
+        let route = library.route(session)?.into_iter();
+        route.map(|jump_host| Self::of(jump_host, library, home)).collect()
+    }
 }
 
 /// One of the profile's secrets, and what is saved for it.
@@ -64,7 +87,7 @@ impl SignIn {
         let passphrase = || saved(SecretOwner::SessionPassphrase(session.id.clone()));
         let fields = &session.fields;
         if let Some(problem) = library.problem(session) {
-            return Err(problem.to_owned());
+            return Err(problem);
         }
         Ok(match (fields.auth_method, fields.key_path(), &fields.credential_id) {
             (AuthMethod::Key, Some(path), _) => {
@@ -262,7 +285,8 @@ mod tests {
         let owner = SecretOwner::SessionPassword(session.id.clone());
         let sign_in = SignIn::Password { saved: Saved { owner, link: None }, credential: None };
         let (terminal, screen) = (Terminal::shared(), SharedScreen::default());
-        Connect { connection, session, sign_in, known_hosts: Vec::new(), terminal, screen }
+        let target = Target { session, sign_in, known_hosts: Vec::new() };
+        Connect { connection, target, jump_hosts: Vec::new(), terminal, screen }
     }
 
     /// Connections whose workers do `work`, and what those workers say.
@@ -339,7 +363,7 @@ mod tests {
             until_closed(inbox).await;
         });
         let mut workspace = Workspace::default();
-        let mut session = attempt().session;
+        let mut session = attempt().target.session;
         for name in ["a", "b", "c"] {
             session.id = name.into();
             let Opened::New(_, connection) = workspace.open(session.clone()) else { panic!() };

@@ -33,7 +33,7 @@ use crate::runtime::Progress;
 const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 /// How long to wait before listening again when the system could not take a
 /// connection, for example because too many files are open.
-const BREATHER: Duration = Duration::from_millis(200);
+pub const BREATHER: Duration = Duration::from_millis(200);
 
 /// Where connections go that people make on the server, by where it listens.
 #[derive(Clone, Default)]

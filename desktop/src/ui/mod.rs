@@ -57,7 +57,7 @@ use crate::platform::security_key::{SecurityKeyError, SecurityKeys};
 use crate::platform::verify::{CanVerify, Verify, VerifyError};
 use crate::platform::window::ParentWindow;
 use crate::probe::{Reachable, Unreachable, probe};
-use crate::runtime::{Connect, Connections, Input, Mailbox, Progress, SignIn};
+use crate::runtime::{Connect, Connections, Input, Mailbox, Progress, Target};
 use crate::screen::{self, Clip, Screen, SharedScreen};
 use crate::ssh::KnownHostsFile;
 use crate::ssh_config::ConfigPreview;
@@ -571,19 +571,20 @@ impl Core {
         terminal.lock().restart();
         let screen = Screen::after(self.desktops.get(&id));
         self.desktops.insert(id, screen.clone());
-        let sign_in = match SignIn::of(&session, library, &self.services.home) {
-            Ok(sign_in) => sign_in,
+        let home = &self.services.home;
+        let route = Target::route(&session, library, home);
+        let found = route.and_then(|route| Ok((Target::of(&session, library, home)?, route)));
+        let (target, jump_hosts) = match found {
+            Ok(found) => found,
             Err(reason) => {
                 self.workspace.set_state(connection, TabState::Failed(reason));
                 return;
             }
         };
-        let known_hosts = library.known_at(&session.fields.host, session.fields.port);
         self.services.connections.start(Connect {
             connection,
-            session,
-            sign_in,
-            known_hosts,
+            target,
+            jump_hosts,
             terminal,
             screen,
         });
@@ -926,6 +927,21 @@ impl Screens {
             return;
         };
         let mut open = true;
+        let behind: Vec<_> =
+            scene.library.behind(id).iter().map(|it| it.fields.name.clone()).collect();
+        if !behind.is_empty() {
+            AlertDialog::new("delete-jump-host")
+                .title("This session is a jump host")
+                .description(format!(
+                    "Choose another way to connect for {} first.",
+                    behind.join(", ")
+                ))
+                .show(ctx, &mut open);
+            if !open {
+                self.deleting = None;
+            }
+            return;
+        }
         let live = scene.live_state(id).is_some_and(TabState::is_live);
         let is_local = session.fields.protocol == Protocol::Local;
         let description = match (live, is_local) {

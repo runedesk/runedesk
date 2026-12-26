@@ -74,6 +74,7 @@ fn session(id: &str, name: &str, protocol: Protocol, address: (&str, u16), at: i
             ssh: None,
             rdp: None,
             program: None,
+            through: None,
         },
         forwards: Vec::new(),
         last_used_at: None,
@@ -433,7 +434,7 @@ fn incomplete_profiles_import_but_cannot_connect() {
     }
     let folders = vec![open_folder("Imported")];
     let expected = Library { folders, sessions: vec![bastion, jump], ..Library::default() };
-    assert_eq!(expected.problem(&expected.sessions[0]), Some("Enter a username."));
+    assert_eq!(expected.problem(&expected.sessions[0]).as_deref(), Some("Enter a username."));
     assert_eq!(expected.problem(&expected.sessions[1]), None);
     assert_eq!(imported("incomplete-import.json"), expected);
 }

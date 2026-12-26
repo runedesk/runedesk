@@ -25,7 +25,7 @@ pub fn connector(
         let (report, connection) = (report.clone(), connect.connection);
         let report = move |progress| report(connection, progress);
         let crashed = report.clone();
-        let service = match connect.session.fields.protocol {
+        let service = match connect.target.session.fields.protocol {
             Protocol::Ssh => ssh::Service::Shell,
             Protocol::Sftp => ssh::Service::Files,
             Protocol::Local => {
@@ -33,7 +33,7 @@ pub fn connector(
             }
             Protocol::Rdp => {
                 let layout = keyboard::layout();
-                let work = rdp::run(connect, inbox, desk.clone(), layout, report);
+                let work = rdp::run(connect, inbox, desk.clone(), sign.clone(), layout, report);
                 return tokio::spawn(watch(work, crashed));
             }
         };

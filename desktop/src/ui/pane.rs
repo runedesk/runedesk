@@ -739,8 +739,7 @@ impl Pane {
                 scene.actions.push(Action::CloseTab(tab.id));
             }
         });
-        if fields.protocol == Protocol::Rdp && ui.add(Button::new(widgets::open_viewer())).clicked()
-        {
+        if fields.opens_in_viewer() && ui.add(Button::new(widgets::open_viewer())).clicked() {
             scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port));
         }
     }

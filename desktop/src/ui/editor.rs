@@ -282,8 +282,14 @@ impl Editor {
         }
     }
 
+    /// Whether this computer connects to the host itself. A jump host may reach another
+    /// one under the same address, or be the only one that reaches it.
+    fn can_test(&self) -> bool {
+        self.draft.fields.protocol != Protocol::Local && self.draft.fields.through.is_none()
+    }
+
     fn start_test(&mut self, scene: &mut Scene) {
-        if self.draft.fields.protocol == Protocol::Local {
+        if !self.can_test() {
             return;
         }
         self.forget_test();
@@ -386,6 +392,7 @@ impl Editor {
                 self.text(ui, Field::Port, |editor| &mut editor.draft.port);
             });
         });
+        self.jump_host(ui, scene.library);
         self.text(ui, Field::Username, |editor| {
             editor.draft.fields.username.get_or_insert_default()
         });
@@ -415,6 +422,37 @@ impl Editor {
             }
             AuthMethod::Key => self.key_file(ui, scene),
             AuthMethod::Credential => self.credential(ui, scene),
+        }
+    }
+
+    /// Not there while no other session could be one.
+    fn jump_host(&mut self, ui: &mut Ui, library: &Library) {
+        let usable = library.jump_hosts_for(self.id.as_ref());
+        let chosen = self.draft.fields.through.clone();
+        // One that does not work any more still shows, or nobody would know what is wrong.
+        let current = chosen.as_ref().and_then(|id| library.session(id));
+        let broken = current.filter(|it| usable.iter().all(|usable| usable.id != it.id));
+        if usable.is_empty() && broken.is_none() {
+            return;
+        }
+        let named = usable.into_iter().chain(broken);
+        let named = named.map(|it| (Some(it.id.clone()), it.fields.name.clone()));
+        let options = std::iter::once((None, "No jump host".to_owned())).chain(named);
+        field(ui, "Connect through", None, |ui| {
+            let picker = Picker::new("editor-jump-host", &mut self.draft.fields.through)
+                .label("Connect through")
+                .items(options)
+                .width(ui.available_width());
+            ui.add(picker);
+        });
+        if self.draft.fields.through.is_some() {
+            widgets::note(
+                ui,
+                "RuneDesk signs in there first, and that server connects to the host.",
+            );
+        }
+        if chosen != self.draft.fields.through {
+            self.forget_test();
         }
     }
 
@@ -540,7 +578,7 @@ impl Editor {
         self.test_result(ui);
         ui.horizontal(|ui| {
             let is_local = self.draft.fields.protocol == Protocol::Local;
-            if !is_local {
+            if self.can_test() {
                 let test = Button::new("Test").loading(matches!(self.test, Test::Running));
                 let test = ui.add(test);
                 let hint = "Check that the host answers. Nothing is saved and nobody signs in.";

@@ -1,5 +1,6 @@
 //! Importing hosts from an OpenSSH configuration, after a look at what it holds.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, ScrollArea, Ui};
@@ -8,9 +9,10 @@ use fastframe_ui::{Button, Dialog, Disclosure, Toggle};
 use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::librarian::Request;
-use crate::model::SessionFields;
+use crate::model::{SessionFields, SessionId};
 use crate::platform::files::Pick;
 use crate::ssh_config::{ConfigPreview, Skipped};
+use crate::store::Library;
 
 pub struct HostImport {
     path: PathBuf,
@@ -24,9 +26,12 @@ enum State {
 }
 
 struct Host {
+    id: SessionId,
     fields: SessionFields,
     chosen: bool,
     known: bool,
+    /// What its jump host is called, if it has one.
+    through: Option<String>,
 }
 
 /// Reads the file without running or resolving anything in it.
@@ -43,9 +48,9 @@ impl HostImport {
     pub fn read(&mut self, result: Result<ConfigPreview, String>, scene: &Scene) {
         self.state = match result {
             Err(reason) => State::Failed(reason),
-            Ok(ConfigPreview { hosts, skipped }) => {
-                let hosts = hosts.into_iter().map(|host| Host::new(host.into_fields(), scene));
-                State::Ready { hosts: hosts.collect(), skipped }
+            Ok(preview) => {
+                let hosts = hosts(preview.sessions(), scene.library);
+                State::Ready { hosts, skipped: preview.skipped }
             }
         };
     }
@@ -77,14 +82,42 @@ impl HostImport {
     }
 }
 
-impl Host {
-    fn new(fields: SessionFields, scene: &Scene) -> Self {
-        let known = scene.library.sessions.iter().any(|session| {
-            let saved = &session.fields;
+/// What the file has, with a choice for each. A jump host that is saved already stays the
+/// one that others go through.
+fn hosts(sessions: Vec<(SessionId, SessionFields)>, library: &Library) -> Vec<Host> {
+    let saved_as = |fields: &SessionFields| {
+        let is_same = |saved: &SessionFields| {
             (saved.protocol, &saved.host, saved.port, &saved.username)
                 == (fields.protocol, &fields.host, fields.port, &fields.username)
-        });
-        Self { fields, chosen: !known, known }
+        };
+        library.sessions.iter().find(|session| is_same(&session.fields))
+    };
+    let jump_hosts: HashMap<_, _> = sessions
+        .iter()
+        .map(|(id, fields)| {
+            let saved = saved_as(fields).map(|saved| (saved.id.clone(), &saved.fields));
+            let (new_id, fields) = saved.unwrap_or((id.clone(), fields));
+            (id.clone(), (new_id, fields.name.clone()))
+        })
+        .collect();
+    let host = |(id, mut fields): (SessionId, SessionFields)| {
+        let known = saved_as(&fields).is_some();
+        let jump_host = fields.through.take().and_then(|id| jump_hosts.get(&id).cloned());
+        let (through, name) = jump_host.unzip();
+        fields.through = through;
+        Host { id, fields, chosen: !known, known, through: name }
+    };
+    sessions.into_iter().map(host).collect()
+}
+
+/// Nobody gets a session without its jump host, which would not connect.
+fn choose_jump_hosts(hosts: &mut [Host]) {
+    loop {
+        let chosen = hosts.iter().filter(|host| host.chosen);
+        let needed: Vec<_> = chosen.filter_map(|host| host.fields.through.clone()).collect();
+        let is_missing = |host: &&mut Host| !host.chosen && needed.contains(&host.id);
+        let Some(missing) = hosts.iter_mut().find(is_missing) else { return };
+        missing.chosen = true;
     }
 }
 
@@ -96,6 +129,9 @@ fn preview(ui: &mut Ui, scene: &mut Scene, hosts: &mut [Host], skipped: &[Skippe
     ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
         for host in hosts.iter_mut() {
             let mut about = host.fields.target();
+            if let Some(jump_host) = &host.through {
+                about += &format!(" · through {jump_host}");
+            }
             if host.known {
                 about += " · already saved";
             } else if host.fields.username.is_none() {
@@ -108,6 +144,7 @@ fn preview(ui: &mut Ui, scene: &mut Scene, hosts: &mut [Host], skipped: &[Skippe
             ui.add_space(4.0);
         }
     });
+    choose_jump_hosts(hosts);
     if !skipped.is_empty() {
         let title = format!("{} not imported", count(skipped.len(), "line"));
         Disclosure::new(title).id_salt("skipped-lines").show(ui, |ui| {
@@ -123,8 +160,9 @@ fn preview(ui: &mut Ui, scene: &mut Scene, hosts: &mut [Host], skipped: &[Skippe
     let label = format!("Import {}", count(chosen, "host"));
     let import = ui.add(Button::primary(label).disabled(chosen == 0)).clicked();
     if import {
-        let fields = hosts.iter().filter(|host| host.chosen).map(|host| host.fields.clone());
-        scene.actions.push(Action::Library(Request::ImportHosts(fields.collect())));
+        let chosen = hosts.iter().filter(|host| host.chosen);
+        let sessions = chosen.map(|host| (host.id.clone(), host.fields.clone())).collect();
+        scene.actions.push(Action::Library(Request::ImportHosts(sessions)));
     }
     import
 }

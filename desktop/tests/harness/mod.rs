@@ -440,7 +440,7 @@ impl Desktop {
         self.type_text(name);
         self.press(Key::Enter);
         let connect = self.connects().pop().unwrap();
-        assert_eq!(connect.session.fields.name, name);
+        assert_eq!(connect.target.session.fields.name, name);
         self.report(&connect, Progress::Opened);
         connect
     }

@@ -435,10 +435,9 @@ fn a_connection_that_waited_goes_on_once_it_is_unlocked() {
     desktop.inputs(&connect);
     desktop.click("Lock");
     let request = SecretRequest {
-        kind: SecretKind::Password { credential: None },
-        problem: None,
         saved_but_locked: true,
         remember: Some(true),
+        ..SecretRequest::new(SecretKind::Password { credential: None })
     };
     desktop.report(&connect, Progress::Asked(Question::Secret(request)));
     desktop.settle();

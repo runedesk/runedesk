@@ -85,6 +85,21 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - They need Linux on the server, with `sh` and `/proc`. The disk also needs `df`. What is missing is a dash. If nothing comes, the bar says why and offers another try. A server that sends more than one answer to a question has to wait with the rest.
 - The first sample has no CPU load and no network rate, because both compare two samples.
 
+## Jump hosts
+
+- **A session can connect through another saved SSH session**, its jump host. That works for terminals, files and remote desktops. A jump host can have one of its own, so a chain can have any length.
+- RuneDesk signs in at the jump host first. Then it asks it for a connection to the next server and signs in there, through that connection. So a jump host sees no password and no text of what is behind it. It is the same as `ssh -J`, and the jump host has to allow TCP forwarding.
+- The jump host looks up the name of the server and connects to it. So the address in a session is the one that the jump host knows it by.
+- Each server on the way has its own fingerprint, its own login and its own saved password, as in a session of its own. A question says which server it is about. Each of them also has the whole time to answer.
+- Nothing ever goes around a jump host. If it is gone, is no SSH session or misses something, the session says so and does not connect. The form offers no jump host that would lead back to the same session.
+- A session that others connect through cannot be deleted. RuneDesk names the others.
+- Trusted fingerprints belong to an address, as in OpenSSH. Two servers behind different jump hosts can have the same private address. Then the second one looks like a server whose key has changed. A name of its own for each of them helps.
+- When a jump host is gone, everything behind it ends too, and the reason names the jump host. A tab that closes says goodbye to the last server first.
+- Each tab has a connection to the jump host of its own.
+- The client for remote desktops can only connect to an address. So while such a session is open, RuneDesk listens on a random port of `127.0.0.1` that leads to the desktop behind the jump host, as `ssh -L` does. Other programs on this computer could connect to that port too, and would have to sign in at the desktop. The certificate still has to be the one for the real address.
+- **Test** in the form and **Open in** another program are not there for such a session, because both would connect directly.
+- `ProxyJump` in an SSH config comes along with an import, if it names one server. Several of them in one line, and `ProxyCommand`, are listed as not imported.
+
 ## Remote desktop
 
 - RuneDesk speaks the protocol itself, with IronRDP and on both systems. No password is ever an argument for another program.
@@ -136,6 +151,7 @@ What works, and how that is known. The test server is the one from the IronRDP p
 | Keys and mouse | works, also with a real Windows | `tests/ui_desktop.rs`, `tests/windows.rs`. By hand in the window: typing, dragging a window | the same tests, those without a real Windows in CI |
 | Windows key, Alt+Tab, Alt+F4 from the keyboard | works, also with a real Windows. In tests that press real keys, eight of eight runs passed there. By hand, Alt+F4 closed the program over there and not RuneDesk | `tests/real_keyboard.rs`, `src/platform/keyboard.rs`, `src/platform/keyboard/hook.rs`, `tests/ui_desktop.rs` | **missing**: the system here takes them |
 | Ctrl+Alt+Del, Windows key, Alt+Tab, Alt+F4 from a menu | works, also with a real Windows, except that nobody has tried Alt+F4 from the menu there | `tests/ui_desktop.rs`, by hand in the window | the same tests in CI |
+| Through a jump host | works, also with a real Windows behind its own OpenSSH server | `tests/jump_hosts.rs`, `tests/windows.rs` | `tests/jump_hosts.rs` in CI |
 | Farms and connection brokers | **missing**. The session ends with the name of the other computer | `tests/rdp_lifecycle.rs` | the same tests in CI |
 | 16 bits per pixel | works with the test server. Kept from old sessions, not offered in the editor | `tests/rdp_lifecycle.rs` | the same tests in CI |
 | Text on the clipboard | works, also with a real Windows and the real clipboard here. Up to 0.2.1, the window never passed on what was copied here. Up to 0.2.3, it could get lost right after somebody had copied something over there | `tests/rdp_lifecycle.rs`, `tests/ui_desktop.rs`, `tests/windows.rs`, by hand in the window | the same tests, those without a real Windows in CI |

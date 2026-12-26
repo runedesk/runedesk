@@ -7,6 +7,7 @@ mod forward;
 mod handler;
 mod host_key;
 mod metrics;
+mod route;
 mod security_key;
 mod sftp;
 mod sign_in;
@@ -24,7 +25,7 @@ use futures_util::FutureExt;
 use futures_util::future::join4;
 use russh::client::{self, Handle, Msg};
 use russh::{Channel, ChannelMsg, Disconnect, Pty};
-use tokio::net::lookup_host;
+use tokio::net::{TcpStream, lookup_host};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::yield_now;
@@ -42,8 +43,10 @@ use forward::Routes;
 use handler::{Handler, HostKeyCheck};
 pub use host_key::KnownHostsFile;
 use host_key::{Verdict, judge};
+use route::JumpHost;
+pub use route::{Relay, Route};
 use sftp::Sftp;
-use stream::Line;
+use stream::{Line, Reader, Writer};
 
 /// How long the server may take to get to a shell or to its files.
 const READY_WITHIN: Duration = Duration::from_secs(12);
@@ -77,21 +80,12 @@ pub async fn run(
     report: impl Fn(Progress) + Send + Sync + 'static,
 ) {
     let mut attempt = Attempt::new(connect, inbox, desk, Arc::new(report), READY_WITHIN);
-    let mut link = match attempt.reach(sign).await {
-        Ok(link) => link,
-        Err(stop) => return attempt.stopped(stop),
-    };
-    let end = match service {
-        Service::Shell => attempt.use_shell(&mut link).await,
-        Service::Files => attempt.use_files(&mut link).await,
-    };
-    match end {
-        Ok(End::Closed) => {}
-        Ok(End::Finished) => (attempt.report)(Progress::Ended(None)),
-        Ok(End::Lost) => (attempt.report)(Progress::Ended(Some(link.lost().await))),
-        Err(stop) => attempt.stopped(stop),
+    let mut route = Route::default();
+    match attempt.arrive(&mut route, sign).await {
+        Ok(link) => attempt.stay(service, &mut route, link).await,
+        Err(stop) => route.stopped(&attempt, stop).await,
     }
-    link.goodbye().await;
+    route.goodbye().await;
 }
 
 /// A verified connection.
@@ -111,13 +105,18 @@ struct Link {
 impl Link {
     /// Why the connection broke.
     async fn lost(&mut self) -> String {
+        if let Some(reason) = self.ended.lock().clone() {
+            return reason;
+        }
         // The reason is known once the session behind the handle is over.
         let result = timeout(GOODBYE, &mut self.handle).await;
-        match (self.ended.lock().take(), result) {
-            (Some(reason), _) => reason,
-            (None, Ok(Err(error))) => describe(&error),
-            (None, _) => "The connection was closed.".to_owned(),
-        }
+        // The handle must not be asked again.
+        let mut ended = self.ended.lock();
+        let reason = ended.get_or_insert_with(|| match result {
+            Ok(Err(error)) => describe(&error),
+            _ => "The connection was closed.".to_owned(),
+        });
+        reason.clone()
     }
 
     async fn goodbye(mut self) {
@@ -143,11 +142,36 @@ enum End {
 }
 
 impl Attempt {
-    /// Connects and makes sure this is the right server.
-    async fn reach(&mut self, sign: Sign) -> Outcome<Link> {
-        let fields = &self.connect.session.fields;
-        let (host, port) = (fields.host.clone(), fields.port);
-        let addresses = self.server(lookup_host((host.as_str(), port))).await?;
+    /// Connects to the target, through the jump hosts if there are any.
+    async fn arrive(&mut self, route: &mut Route, sign: Sign) -> Outcome<Link> {
+        self.travel(route, &sign).await?;
+        self.reach(sign, route.last()).await
+    }
+
+    /// Serves a session until it is over, and says how it ended.
+    async fn stay(&mut self, service: Service, route: &mut Route, mut link: Link) {
+        let end = match service {
+            Service::Shell => self.use_shell(&mut link).await,
+            Service::Files => self.use_files(&mut link).await,
+        };
+        match end {
+            Ok(End::Closed) => {}
+            Ok(End::Finished) => (self.report)(Progress::Ended(None)),
+            Ok(End::Lost) => {
+                let reason = match route.broken(self).await {
+                    Some(reason) => reason,
+                    None => link.lost().await,
+                };
+                (self.report)(Progress::Ended(Some(reason)));
+            }
+            Err(stop) => route.stopped(self, stop).await,
+        }
+        link.goodbye().await;
+    }
+
+    /// Connects to a server straight from this computer.
+    async fn dial(&mut self, host: &str, port: u16) -> Outcome<TcpStream> {
+        let addresses = self.server(lookup_host((host, port))).await?;
         let addresses: Vec<_> = addresses
             .map_err(|error| Stop::Failed(format!("Could not find {host}: {error}")))?
             .collect();
@@ -156,14 +180,32 @@ impl Attempt {
         })?;
         // A terminal sends single keys, which should not wait for each other.
         socket.set_nodelay(true).map_err(|error| Stop::Failed(error.to_string()))?;
+        Ok(socket)
+    }
 
-        let (stream, line) = stream::open(socket);
+    /// Connects, from here or from a jump host, and makes sure this is the right server.
+    async fn reach(&mut self, sign: Sign, jump_host: Option<&JumpHost>) -> Outcome<Link> {
+        let fields = &self.current().session.fields;
+        let (host, port) = (fields.host.clone(), fields.port);
+        let ends: (Reader, Writer) = match jump_host {
+            None => {
+                let (read, write) = self.dial(&host, port).await?.into_split();
+                (Box::new(read), Box::new(write))
+            }
+            Some(jump_host) => {
+                let channel = self.server(jump_host.open(&host, port)).await?;
+                let stream = channel.map_err(Stop::Failed)?.into_stream();
+                let (read, write) = tokio::io::split(stream);
+                (Box::new(read), Box::new(write))
+            }
+        };
+        let (stream, line) = stream::open(ends, jump_host.map(|it| it.link.line.backlog()));
         let (checks, mut to_check) = mpsc::channel(1);
         let routes = Routes::default();
         let (terminal, report) = (self.connect.terminal.clone(), self.report.clone());
         let (handler, over) = Handler::new(checks, terminal, report, routes.clone());
         let ended = handler.ended();
-        let config = Arc::new(handler::config(&self.connect.known_hosts, KEEPALIVE));
+        let config = Arc::new(handler::config(&self.current().known_hosts, KEEPALIVE));
         let connecting = client::connect_stream(config, stream, handler);
         tokio::pin!(connecting);
         loop {
@@ -188,8 +230,9 @@ impl Attempt {
     }
 
     async fn check_host_key(&mut self, check: HostKeyCheck) -> Outcome<()> {
-        let fields = &self.connect.session.fields;
-        let verdict = judge(&self.connect.known_hosts, &fields.host, fields.port, &check.key);
+        let server = self.current();
+        let fields = &server.session.fields;
+        let verdict = judge(&server.known_hosts, &fields.host, fields.port, &check.key);
         match verdict {
             Ok(Verdict::Trusted) => {}
             Ok(Verdict::Ask(offer)) => {
@@ -277,7 +320,7 @@ impl Attempt {
         if !self.server(granted(&mut channel, greeting)).await? {
             return Err(Stop::because("The server refused to start a shell."));
         }
-        let options = self.connect.session.fields.ssh.as_ref();
+        let options = self.connect.target.session.fields.ssh.as_ref();
         let startup = options.and_then(|ssh| ssh.startup_command.as_deref());
         let startup = startup.map(|it| input::paste(&format!("{it}\n"), Default::default()));
         Ok(Shell { channel, size, startup })
@@ -327,7 +370,7 @@ impl Attempt {
             }
         };
         let terminal = self.connect.terminal.clone();
-        let offers_files = self.connect.session.fields.offers_files();
+        let offers_files = self.connect.target.session.fields.offers_files();
         let mut size = shell.size;
         let mut follow_size = || {
             let now = terminal.lock().size();

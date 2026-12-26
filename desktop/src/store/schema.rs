@@ -165,6 +165,12 @@ UPDATE folders SET position = sorted.place FROM (
     SELECT name, row_number() OVER (ORDER BY name COLLATE NOCASE, name) AS place FROM folders
 ) AS sorted WHERE sorted.name = folders.name;
 ",
+    // Checked at the end of a change, because an import brings sessions that name each other.
+    r"
+ALTER TABLE sessions ADD COLUMN through TEXT
+    REFERENCES sessions (id) DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX sessions_by_jump_host ON sessions (through);
+",
 ];
 
 const BACKUPS_KEPT: usize = 5;
@@ -516,7 +522,7 @@ mod tests {
 
         let upgraded = open(&path, MIGRATIONS, 2).unwrap();
         let mut after = values(&upgraded);
-        after.retain(|(name, _)| name != "program");
+        after.retain(|(name, _)| !["program", "through"].contains(&name.as_str()));
         assert_eq!(after, before);
     }
 

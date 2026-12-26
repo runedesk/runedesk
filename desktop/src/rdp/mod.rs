@@ -27,15 +27,18 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use crate::attempt::{Asking, Attempt, Candidate, Outcome, Stop};
+use crate::dial;
 use crate::librarian::Desk;
 use crate::model::TrustedKey;
 use crate::platform::keyboard::{LockKeys, PAUSE};
+use crate::platform::security_key::Sign;
 use crate::runtime::{Connect, Input, Progress, SignIn};
 use crate::screen::{Clip, DoesNotFit, Layout, Pointer, Region, ScreenSize, SharedScreen};
+use crate::ssh::{Relay, Route};
 use crate::store::HostTrust;
 use crate::trust::{self, CERTIFICATE};
 use crate::workspace::{Question, SecretKind};
-use config::{Account, Gate, config};
+use config::{Account, Gate, Place, config};
 use engine::Engine;
 use failure::Failure;
 
@@ -74,24 +77,76 @@ pub async fn run(
     connect: Connect,
     inbox: UnboundedReceiver<Input>,
     desk: Desk,
+    sign: Sign,
     keyboard: u32,
     report: impl Fn(Progress) + Send + Sync + 'static,
 ) {
     let mut attempt = Attempt::new(connect, inbox, desk, Arc::new(report), READY_WITHIN);
-    let desktop = match reach(&mut attempt, keyboard).await {
-        Ok(desktop) => desktop,
-        Err(stop) => return attempt.stopped(stop),
+    let mut route = Route::default();
+    if let Err(stop) = attempt.travel(&mut route, &sign).await {
+        route.stopped(&attempt, stop).await;
+    } else {
+        serve(&mut attempt, &mut route, keyboard).await;
+    }
+    route.goodbye().await;
+}
+
+/// Shows the desktop at the end of the route, and says how the session ended.
+async fn serve(attempt: &mut Attempt, route: &mut Route, keyboard: u32) {
+    let over = match route.last() {
+        None => show(attempt, None, keyboard).await,
+        Some(jump_host) => {
+            let fields = &attempt.connect.target.session.fields;
+            match Relay::open(jump_host, fields.host.clone(), fields.port).await {
+                Ok(relay) => tokio::select! {
+                    over = show(attempt, Some(&relay), keyboard) => over,
+                    never = relay.run() => match never {},
+                },
+                Err(error) => {
+                    let reason = dial::reason(&error);
+                    Err(Stop::Failed(format!("RuneDesk could not open a port for it: {reason}")))
+                }
+            }
+        }
     };
+    match over {
+        Ok(Over { reason, engine }) => {
+            let reason = match reason {
+                Some(reason) => Some(route.broken(attempt).await.unwrap_or(reason)),
+                None => None,
+            };
+            (attempt.report)(Progress::Ended(reason));
+            let _ = timeout(GOODBYE, engine.finished()).await;
+        }
+        Err(stop) => route.stopped(attempt, stop).await,
+    }
+}
+
+/// A session that was open and is over.
+struct Over {
+    /// Absent if somebody wanted it.
+    reason: Option<String>,
+    engine: Engine,
+}
+
+/// Shows the desktop until the session is over. If the tab closed first, the goodbye is
+/// said as well.
+async fn show(attempt: &mut Attempt, relay: Option<&Relay<'_>>, keyboard: u32) -> Outcome<Over> {
+    let Desktop { mut engine, password, layout } = reach(attempt, relay, keyboard).await?;
     (attempt.report)(Progress::Opened);
-    let Desktop { mut engine, password, layout } = desktop;
-    let end = stay(&mut attempt, &mut engine, password, layout).await;
+    let end = stay(attempt, &mut engine, password, layout).await;
     // Nobody should take the last picture for a desktop that still answers.
     attempt.connect.screen.lock().clear();
     match end {
-        End::Closed => {}
-        End::Over(reason) => (attempt.report)(Progress::Ended(reason)),
+        End::Over(reason) => {
+            let reason = reason.map(|reason| relay.and_then(Relay::problem).unwrap_or(reason));
+            Ok(Over { reason, engine })
+        }
+        End::Closed => {
+            let _ = timeout(GOODBYE, engine.finished()).await;
+            Err(Stop::Closed)
+        }
     }
-    let _ = timeout(GOODBYE, engine.finished()).await;
 }
 
 /// A session with a picture on the screen.
@@ -111,16 +166,20 @@ enum End {
 }
 
 /// Connects until there is a picture, and asks for what is missing.
-async fn reach(attempt: &mut Attempt, keyboard: u32) -> Outcome<Desktop> {
-    let fields = attempt.connect.session.fields.clone();
+async fn reach(
+    attempt: &mut Attempt,
+    relay: Option<&Relay<'_>>,
+    keyboard: u32,
+) -> Outcome<Desktop> {
+    let fields = attempt.connect.target.session.fields.clone();
     let account =
         Account::of(&fields).ok_or_else(|| Stop::because("Add a username before connecting."))?;
-    let SignIn::Password { saved, credential } = attempt.connect.sign_in.clone() else {
+    let SignIn::Password { saved, credential } = attempt.connect.target.sign_in.clone() else {
         return Err(Stop::because("A remote desktop needs a password, not a key."));
     };
     let mut asking = Asking::new(saved, SecretKind::Password { credential });
     let mut gate = Gate::default();
-    for record in &attempt.connect.known_hosts {
+    for record in &attempt.connect.target.known_hosts {
         if let HostTrust::Trusted { public_key } = &record.trust
             && record.algorithm == CERTIFICATE
             && let Ok(certificate) = STANDARD.decode(public_key)
@@ -135,7 +194,8 @@ async fn reach(attempt: &mut Attempt, keyboard: u32) -> Outcome<Desktop> {
     loop {
         let layout = wanted(attempt);
         let secret = &password.value;
-        let config = config(&attempt.address, &fields, &account, secret, layout, keyboard, &gate);
+        let place = Place { address: &attempt.address, relay: relay.map(|relay| relay.address) };
+        let config = config(place, &fields, &account, secret, layout, keyboard, &gate);
         let (report, screen) = (attempt.report.clone(), attempt.connect.screen.clone());
         let copied = move |clip| {
             if screen.lock().copy(clip) {
@@ -156,6 +216,9 @@ async fn reach(attempt: &mut Attempt, keyboard: u32) -> Outcome<Desktop> {
             }
             Err(failure) => failure,
         };
+        if let Some(problem) = relay.and_then(Relay::problem) {
+            return Err(Stop::Failed(problem));
+        }
         // The next one starts when this one has let go of the server.
         attempt.server(timeout(GOODBYE, engine.finished())).await?.ok();
         match (gate.held(), failure) {
@@ -195,7 +258,7 @@ async fn measured(attempt: &mut Attempt) -> Outcome<()> {
 /// The size of the pane, or the one that the profile asks for.
 fn wanted(attempt: &Attempt) -> Layout {
     let pane = attempt.connect.screen.lock().wanted().unwrap_or_default();
-    let fields = &attempt.connect.session.fields;
+    let fields = &attempt.connect.target.session.fields;
     let fixed = fields.rdp.as_ref().and_then(|rdp| ScreenSize::parse(rdp.screen.as_deref()?));
     Layout { size: fixed.unwrap_or(pane.size), ..pane }
 }
@@ -277,14 +340,14 @@ async fn ready(engine: &mut Engine, screen: &SharedScreen, address: &str) -> Res
 
 /// Has a person decide about a certificate that nobody vouches for.
 async fn review(attempt: &mut Attempt, certificate: &[u8]) -> Outcome<()> {
-    let fields = &attempt.connect.session.fields;
+    let fields = &attempt.connect.target.session.fields;
     let offered = TrustedKey {
         host: fields.host.to_ascii_lowercase(),
         port: fields.port,
         algorithm: CERTIFICATE.to_owned(),
         public_key: STANDARD.encode(certificate),
     };
-    let Some(offer) = trust::question(&attempt.connect.known_hosts, offered) else {
+    let Some(offer) = trust::question(&attempt.connect.target.known_hosts, offered) else {
         return Ok(());
     };
     let trusted = attempt.ask(Question::Trust(offer), |input| match input {

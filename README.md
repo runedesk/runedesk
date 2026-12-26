@@ -12,6 +12,7 @@ RuneDesk is written in Rust and is open source, under the [Apache License 2.0](L
 - **Files** beside the terminal or in a tab of their own, with downloads and uploads. Text files open right there, to change and save them. The files and the terminal go to the same folder, unless you turn that off.
 - **Port forwards** in both directions, and a bar below each terminal that shows how busy a Linux server is.
 - **Remote desktops** with text and pictures on the clipboard, sound, and one shared folder, each only if the session says so.
+- **Jump hosts** for all three: a session can connect through another saved SSH session.
 - **Folders** for sessions, in any order, or one list of all of them.
 - **Saved passwords and keys**, protected by Windows, by the Secret Service on Linux, or by the keychain of a Mac.
 - **A lock** for the whole app, for people who want one. Windows Hello, polkit, Touch ID, a passkey or a security key opens it.

@@ -6,10 +6,12 @@ use egui::os::OperatingSystem;
 use egui::{Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use harness::{CTRL, Desktop, LOCKED, NOW, Options, Scene, listed};
-use runedesk::model::{Accent, AuthMethod, Protocol, SessionDraft, SessionFields, Theme};
+use runedesk::model::{
+    Accent, AuthMethod, Protocol, SessionDraft, SessionFields, SessionId, Theme,
+};
 use runedesk::platform::files::Pick;
-use runedesk::runtime::Progress;
-use runedesk::store::{SecretLink, SecretOwner, Store};
+use runedesk::runtime::{Progress, Target};
+use runedesk::store::{Library, SecretLink, SecretOwner, Store};
 use runedesk::ui::Event;
 
 #[test]
@@ -19,7 +21,7 @@ fn typing_a_name_and_pressing_enter_connects_once() {
     desktop.press(Key::Enter);
     let connects = desktop.connects();
     assert_eq!(connects.len(), 1);
-    assert_eq!(connects[0].session.fields.name, "nas");
+    assert_eq!(connects[0].target.session.fields.name, "nas");
 
     // From an open tab the same search is one shortcut away, and a session
     // that is already open comes to the front instead of opening twice.
@@ -34,7 +36,7 @@ fn typing_a_name_and_pressing_enter_connects_once() {
     desktop.type_text("nas");
     desktop.press(Key::Enter);
     let names: Vec<_> =
-        desktop.connects().iter().map(|it| it.session.fields.name.clone()).collect();
+        desktop.connects().iter().map(|it| it.target.session.fields.name.clone()).collect();
     assert_eq!(names, ["nas", "build"]);
 }
 
@@ -45,7 +47,7 @@ fn enter_opens_what_was_typed_even_within_one_frame() {
     desktop.window.key_press(Key::Enter);
     desktop.window.step();
     desktop.window.run_ok();
-    assert_eq!(desktop.connects()[0].session.fields.name, "nas");
+    assert_eq!(desktop.connects()[0].target.session.fields.name, "nas");
 }
 
 #[test]
@@ -55,7 +57,7 @@ fn arrows_choose_and_the_search_survives_a_visit_to_a_tab() {
     assert_eq!(desktop.listed(), ["build", "nas"]);
     desktop.press(Key::ArrowDown);
     desktop.press(Key::Enter);
-    assert_eq!(desktop.connects()[0].session.fields.name, "nas");
+    assert_eq!(desktop.connects()[0].target.session.fields.name, "nas");
     desktop.click("Sessions");
     assert_eq!(desktop.listed(), ["build", "nas"]);
     assert_eq!(desktop.selected().as_deref(), Some("nas"));
@@ -106,7 +108,7 @@ fn an_edit_is_about_the_same_session_and_the_next_form_is_empty() {
     desktop.report(&connect, Progress::Opened);
     desktop.press_with(CTRL, Key::W);
     desktop.wait_for("Just now");
-    let id = connect.session.id;
+    let id = connect.target.session.id;
     let before = desktop.saved().session(&id).unwrap().clone();
 
     desktop.focus_list();
@@ -183,7 +185,7 @@ fn save_and_connect_waits_until_the_profile_is_saved() {
     desktop.wait_for("Close fresh");
     let connects = desktop.connects();
     assert_eq!(connects.len(), 1);
-    assert!(desktop.saved().session(&connects[0].session.id).is_some());
+    assert!(desktop.saved().session(&connects[0].target.session.id).is_some());
 }
 
 #[test]
@@ -370,7 +372,7 @@ fn only_a_connection_that_opened_counts_as_used() {
     desktop.press(Key::Enter);
     let first = desktop.connects().remove(0);
     let last_used =
-        |desktop: &Desktop| desktop.saved().session(&first.session.id).unwrap().last_used_at;
+        |desktop: &Desktop| desktop.saved().session(&first.target.session.id).unwrap().last_used_at;
     desktop.report(&first, Progress::Failed("no route to host".into()));
     assert!(desktop.shows("no route to host"));
     assert_eq!(last_used(&desktop), None);
@@ -441,17 +443,12 @@ fn an_incomplete_import_has_to_be_finished_before_connecting() {
 
 #[test]
 fn ssh_config_hosts_are_previewed_before_they_are_imported() {
-    let desktop = Desktop::new(Options::default());
+    let mut desktop = Desktop::new(Options::default());
     // “nas” is saved with this address, but only for SFTP.
     let config = "Host edge\r\n  HostName edge.example\r\n  User ops\r\n\r\n\
                   Host nas-shell\r\n  HostName 192.0.2.25\r\n  User dev\r\n\r\n\
                   Host *\r\n  ProxyCommand calc\r\n";
-    std::fs::create_dir(desktop.home().join(".ssh")).unwrap();
-    std::fs::write(desktop.home().join(".ssh/config"), config).unwrap();
-    let mut desktop = desktop;
-    desktop.click("New folder or import");
-    desktop.click("Import SSH config…");
-    desktop.wait_for("Import 2 hosts");
+    preview(&mut desktop, config, "Import 2 hosts");
     assert_eq!(desktop.saved().sessions.len(), 4, "a preview saves nothing");
     desktop.click("Import 2 hosts");
     desktop.wait_until("the hosts are listed", |window| listed(window).len() == 6);
@@ -459,10 +456,123 @@ fn ssh_config_hosts_are_previewed_before_they_are_imported() {
 
     // The message about it does not lie on the menu.
     assert!(desktop.shows("Imported 2 hosts."));
+    preview(&mut desktop, config, "Import 0 hosts");
+    assert!(desktop.shows("ops@edge.example:22 · already saved"));
+}
+
+/// Reads `config` as the SSH config of this account, until its preview says `button`.
+fn preview(desktop: &mut Desktop, config: &str, button: &str) {
+    std::fs::create_dir_all(desktop.home().join(".ssh")).unwrap();
+    std::fs::write(desktop.home().join(".ssh/config"), config).unwrap();
     desktop.click("New folder or import");
     desktop.click("Import SSH config…");
+    desktop.wait_for(button);
+}
+
+#[test]
+fn jump_hosts_in_an_ssh_config_come_along() {
+    let mut desktop = Desktop::new(Options { fixture: None, ..Options::default() });
+    desktop.click("Start empty");
+    let config = "Host build\n  HostName build.internal\n  User dev\n  ProxyJump gate\n\
+                  Host gate\n  HostName gate.example\n  User ops\n";
+    preview(&mut desktop, config, "Import 2 hosts");
+    assert!(desktop.shows("dev@build.internal:22 · through gate"));
+    desktop.click("gate");
+    assert!(desktop.is_checked("gate"), "the other one would not connect without it");
+    desktop.click("build");
+    desktop.click("gate");
     desktop.wait_for("Import 0 hosts");
-    assert!(desktop.shows("ops@edge.example:22 · already saved"));
+    desktop.click("build");
+    desktop.click("Import 2 hosts");
+    let named = |library: &Library, name: &str| {
+        library.sessions.iter().find(|session| session.fields.name == name).unwrap().clone()
+    };
+    let library = desktop.wait_until_saved("both", |library| library.sessions.len() == 2);
+    let gate = named(&library, "gate");
+    assert_eq!(named(&library, "build").fields.through, Some(gate.id.clone()));
+
+    // A jump host that is saved already is not saved once more.
+    let config = format!("{config}Host later\n  User dev\n  ProxyJump gate\n");
+    desktop.wait_until("the hosts are listed", |window| listed(window).len() == 2);
+    preview(&mut desktop, &config, "Import 1 host");
+    desktop.click("Import 1 host");
+    let library = desktop.wait_until_saved("the new one", |library| library.sessions.len() == 3);
+    assert_eq!(named(&library, "later").fields.through, Some(gate.id));
+}
+
+/// Shows the form of a listed session.
+fn edit(desktop: &mut Desktop, name: &str) {
+    desktop.row(name).click();
+    desktop.window.run_ok();
+    desktop.focus_list();
+    desktop.press(Key::E);
+}
+
+#[test]
+fn a_session_connects_through_the_jump_host_that_its_form_names() {
+    let mut desktop = Desktop::new(sessions(vec![synthetic("gate"), synthetic("build")]));
+    edit(&mut desktop, "build");
+    assert!(desktop.shows("Test"));
+    desktop.click("Connect through");
+    desktop.click("gate");
+    assert!(desktop.shows("RuneDesk signs in there first"));
+    assert!(!desktop.shows("Test"), "this computer may not reach it, or reach another one");
+    desktop.press_with(CTRL, Key::S);
+    desktop.wait_until_saved("the jump host", |library| {
+        library.sessions.iter().any(|session| session.fields.through.is_some())
+    });
+    desktop.wait_until("the list is back", |window| listed(window).len() == 2);
+    desktop.press(Key::Space);
+    assert!(desktop.shows("Connects through gate"));
+
+    desktop.row("build").click();
+    desktop.window.run_ok();
+    desktop.focus_list();
+    desktop.press(Key::Enter);
+    let connect = desktop.connects().pop().unwrap();
+    let name = |target: &Target| target.session.fields.name.clone();
+    assert_eq!(name(&connect.target), "build");
+    assert_eq!(connect.jump_hosts.iter().map(name).collect::<Vec<_>>(), ["gate"]);
+}
+
+#[test]
+fn jump_hosts_never_lead_in_a_circle() {
+    let mut desktop = Desktop::new(behind_a_gate());
+    edit(&mut desktop, "gate");
+    assert!(!desktop.shows("Connect through"), "the only other session is behind it");
+    desktop.press(Key::Escape);
+    edit(&mut desktop, "build");
+    desktop.click("Connect through");
+    desktop.click("No jump host");
+    desktop.press_with(CTRL, Key::S);
+    desktop.wait_until_saved("the direct way", |library| {
+        library.sessions.iter().all(|session| session.fields.through.is_none())
+    });
+}
+
+#[test]
+fn a_jump_host_in_use_is_not_deleted() {
+    let mut desktop = Desktop::new(behind_a_gate());
+    desktop.row("gate").click();
+    desktop.window.run_ok();
+    desktop.focus_list();
+    desktop.press(Key::Delete);
+    assert!(desktop.shows("This session is a jump host"));
+    assert!(desktop.shows("Choose another way to connect for build first."));
+    assert!(!desktop.shows("Delete session"));
+    desktop.press(Key::Escape);
+    assert!(!desktop.shows("This session is a jump host"));
+    assert_eq!(desktop.saved().sessions.len(), 2);
+}
+
+#[test]
+fn a_session_does_not_start_while_its_jump_host_needs_something() {
+    let gate = SessionFields { username: None, ..synthetic("gate") };
+    let mut desktop = Desktop::new(behind(gate));
+    desktop.type_text("build");
+    desktop.press(Key::Enter);
+    assert!(desktop.connects().is_empty());
+    assert!(desktop.shows("Its jump host gate needs details: Enter a username."));
 }
 
 #[test]
@@ -509,7 +619,8 @@ fn arrows_choose_in_the_picker_too() {
     assert_eq!(desktop.listed(), ["build", "nas"]);
     desktop.press(Key::ArrowDown);
     desktop.press(Key::Enter);
-    let names: Vec<_> = desktop.connects().into_iter().map(|it| it.session.fields.name).collect();
+    let names: Vec<_> =
+        desktop.connects().into_iter().map(|it| it.target.session.fields.name).collect();
     assert_eq!(names, ["nas"]);
 }
 
@@ -661,7 +772,7 @@ fn a_row_menu_has_the_keyboard_while_it_is_open() {
     assert!(desktop.shows("Copy address"));
     desktop.press(Key::Enter);
     let names: Vec<_> =
-        desktop.connects().iter().map(|it| it.session.fields.name.clone()).collect();
+        desktop.connects().iter().map(|it| it.target.session.fields.name.clone()).collect();
     assert_eq!(names, ["build"], "the first item of its menu is Connect");
 }
 
@@ -681,7 +792,7 @@ fn opening_a_failed_session_tries_it_again_as_it_is_now() {
     assert!(!desktop.shows("no route to host"));
     let connects = desktop.connects();
     assert_eq!(connects.len(), 2);
-    assert_eq!(connects[1].session.fields.host, "fixed.example");
+    assert_eq!(connects[1].target.session.fields.host, "fixed.example");
 }
 
 #[test]
@@ -879,8 +990,22 @@ fn synthetic(name: &str) -> SessionFields {
 
 /// A library with only these sessions.
 fn sessions(sessions: Vec<SessionFields>) -> Options {
-    let prepare = |store: &mut Store| _ = store.create_sessions(sessions, NOW).unwrap();
+    let sessions = sessions.into_iter().map(|fields| (SessionId::generate(), fields)).collect();
+    let prepare = |store: &mut Store| store.create_sessions(sessions, NOW).unwrap();
     Options { fixture: None, prepare: Box::new(prepare), ..Options::default() }
+}
+
+/// A jump host, and a session that connects through it.
+fn behind(gate: SessionFields) -> Options {
+    let prepare = |store: &mut Store| {
+        let through = Some(store.create_session(gate, NOW).unwrap());
+        store.create_session(SessionFields { through, ..synthetic("build") }, NOW).unwrap();
+    };
+    Options { fixture: None, prepare: Box::new(prepare), ..Options::default() }
+}
+
+fn behind_a_gate() -> Options {
+    behind(synthetic("gate"))
 }
 
 fn many(count: usize) -> Options {
@@ -951,6 +1076,16 @@ fn scenes() -> Vec<Scene> {
         ("palette-over-tab", small, |desktop| {
             desktop.press(Key::Enter);
             desktop.press_with(CTRL, Key::K);
+        }),
+        ("editor-jump-host", behind_a_gate, |desktop| edit(desktop, "build")),
+        ("jump-host-in-use", behind_a_gate, |desktop| {
+            desktop.focus_list();
+            desktop.press(Key::Delete);
+        }),
+        ("import-jump-host", small, |desktop| {
+            let config = "Host inner\n  HostName inner.internal\n  User dev\n  ProxyJump gate\n\
+                          Host gate\n  HostName gate.example\n  User ops\n";
+            preview(desktop, config, "Import 2 hosts");
         }),
         ("connecting", small, |desktop| desktop.press(Key::Enter)),
         (

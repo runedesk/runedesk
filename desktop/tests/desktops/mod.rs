@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use clipboard::Clipboard;
 use devices::{Folders, Sound};
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
@@ -26,6 +28,9 @@ use ironrdp_server::{
     ServerResult, TlsIdentityCtx,
 };
 use rcgen::{CertificateParams, KeyPair};
+use runedesk::librarian::Request;
+use runedesk::model::{Protocol, SessionDraft, SessionFields, TrustedKey};
+use runedesk::trust::CERTIFICATE;
 use tokio::sync::{mpsc as queue, watch};
 
 pub const USER: &str = "tester";
@@ -100,6 +105,32 @@ pub struct Rectangle {
     pub width: u16,
     pub height: u16,
     pub color: u32,
+}
+
+/// A session on such a computer.
+pub fn fields(address: SocketAddr) -> SessionFields {
+    let mut draft = SessionDraft::new();
+    draft.set_protocol(Protocol::Rdp);
+    let mut fields = draft.fields;
+    fields.name = "desk".to_owned();
+    fields.host = address.ip().to_string();
+    fields.port = address.port();
+    fields.username = Some(USER.to_owned());
+    fields
+}
+
+/// Trusts its certificate, as if someone had done so before.
+pub fn trusted(address: SocketAddr, certificate: &[u8]) -> Request {
+    trusted_at(&address.ip().to_string(), address.port(), certificate)
+}
+
+pub fn trusted_at(host: &str, port: u16, certificate: &[u8]) -> Request {
+    Request::TrustHost(TrustedKey {
+        host: host.to_owned(),
+        port,
+        algorithm: CERTIFICATE.to_owned(),
+        public_key: STANDARD.encode(certificate),
+    })
 }
 
 impl Desktops {

@@ -70,7 +70,8 @@ pub enum Request {
     SaveForward(SessionId, ForwardRule),
     DeleteForward(SessionId, ForwardId),
     MarkUsed(SessionId),
-    ImportHosts(Vec<SessionFields>),
+    /// With new IDs, because one can be the jump host for another.
+    ImportHosts(Vec<(SessionId, SessionFields)>),
     ImportProfile(Box<ImportPlan>),
     SaveCredential {
         id: Option<CredentialId>,

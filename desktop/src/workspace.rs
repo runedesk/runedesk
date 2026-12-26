@@ -57,6 +57,15 @@ pub struct SecretRequest {
     pub saved_but_locked: bool,
     /// Whether the answer can be saved, and what to suggest.
     pub remember: Option<bool>,
+    /// The jump host it is for. `None` if it is for the session itself.
+    pub jump_host: Option<Box<Session>>,
+}
+
+impl SecretRequest {
+    /// Asks for the first time, for something that is not saved.
+    pub fn new(kind: SecretKind) -> Self {
+        Self { kind, problem: None, saved_but_locked: false, remember: None, jump_host: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,12 +456,8 @@ mod tests {
     fn a_session_is_as_alive_as_the_livelier_half_of_its_split() {
         use TabState::{Connecting, Ended, Failed, Open, Waiting};
         let waiting = || {
-            Waiting(Question::Secret(SecretRequest {
-                kind: SecretKind::Password { credential: None },
-                problem: None,
-                saved_but_locked: false,
-                remember: None,
-            }))
+            let kind = SecretKind::Password { credential: None };
+            Waiting(Question::Secret(SecretRequest::new(kind)))
         };
         let order = [Ended(None), Failed(String::new()), Connecting, Open, waiting()];
         for (index, livelier) in order.iter().enumerate() {

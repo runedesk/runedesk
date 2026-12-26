@@ -21,7 +21,7 @@ use super::keys::{self, Command, Place};
 use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::files::{Answer, FileName, Listing, Order, RemotePath, Ticket, Work};
-use crate::model::{CredentialId, SessionFields};
+use crate::model::{CredentialId, SessionId};
 use crate::runtime::Input as Message;
 use crate::terminal::{BASH_REPORT, Place as Whereabouts, SharedTerminal};
 use crate::workspace::{ConnectionId, Tab, TabId, TabState};
@@ -98,16 +98,18 @@ struct Server {
     port: u16,
     username: Option<String>,
     credential: Option<CredentialId>,
+    jump_host: Option<SessionId>,
 }
 
 impl Server {
     fn of(tab: &Tab) -> Self {
-        let SessionFields { host, port, username, credential_id, .. } = &tab.session.fields;
+        let fields = &tab.session.fields;
         Self {
-            host: host.clone(),
-            port: *port,
-            username: username.clone(),
-            credential: credential_id.clone(),
+            host: fields.host.clone(),
+            port: fields.port,
+            username: fields.username.clone(),
+            credential: fields.credential_id.clone(),
+            jump_host: fields.through.clone(),
         }
     }
 }

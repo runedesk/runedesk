@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use runedesk::librarian::{self, Desk, Librarian, Notice, OpenVault, Reply, Request, SecretChange};
 use runedesk::model::{
-    AuthMethod, CredentialFields, CredentialKind, Passkey, SessionDraft, SessionFields, Settings,
-    Theme, TrustedKey,
+    AuthMethod, CredentialFields, CredentialKind, Passkey, Protocol, Session, SessionDraft,
+    SessionFields, SessionId, Settings, Theme, TrustedKey,
 };
 use runedesk::platform::paths::AppPaths;
 use runedesk::store::{Library, SecretLink, SecretOwner, SecretRef, Store};
@@ -25,11 +25,7 @@ fn profile(name: &str) -> SessionFields {
     draft.validate(|_| None).unwrap()
 }
 
-fn save(
-    id: Option<runedesk::model::SessionId>,
-    fields: SessionFields,
-    password: SecretChange,
-) -> Request {
+fn save(id: Option<SessionId>, fields: SessionFields, password: SecretChange) -> Request {
     let (fields, passphrase) = (Box::new(fields), SecretChange::Keep);
     Request::SaveSession { id, fields, password, passphrase, connect: true }
 }
@@ -237,7 +233,7 @@ fn what_someone_changes_before_the_first_answer_is_not_lost() {
 fn the_saved_order_survives_a_restart() {
     let test = Test::new();
     let mut librarian = test.without_keyring();
-    let hosts = ["a", "b", "c"].map(profile).to_vec();
+    let hosts = ["a", "b", "c"].map(|name| (SessionId::generate(), profile(name))).to_vec();
     assert_eq!(
         librarian.handle(Request::ImportHosts(hosts), NOW).unwrap(),
         Reply::HostsImported(3)
@@ -250,6 +246,88 @@ fn the_saved_order_survives_a_restart() {
     let library = test.without_keyring().library().unwrap();
     let names: Vec<_> = library.sessions.iter().map(|s| s.fields.name.as_str()).collect();
     assert_eq!(names, ["c", "a", "b"]);
+}
+
+/// An ID for each name, and a profile that connects through the one it is given.
+fn chain(links: &[(&str, Option<&str>)]) -> Vec<(SessionId, SessionFields)> {
+    let ids: HashMap<_, _> = links.iter().map(|(name, _)| (*name, SessionId::generate())).collect();
+    let session = |(name, through): &(&str, Option<&str>)| {
+        let through = through.map(|name| ids[name].clone());
+        (ids[name].clone(), SessionFields { through, ..profile(name) })
+    };
+    links.iter().map(session).collect()
+}
+
+/// What leads to a session, or why nothing does.
+fn route(library: &Library, id: &SessionId) -> Result<Vec<String>, String> {
+    let route = library.route(library.session(id).unwrap())?;
+    Ok(route.into_iter().map(|session| session.fields.name.clone()).collect())
+}
+
+fn names(sessions: Vec<&Session>) -> Vec<&str> {
+    sessions.into_iter().map(|session| session.fields.name.as_str()).collect()
+}
+
+#[test]
+fn jump_hosts_are_kept_with_the_sessions_behind_them() {
+    let test = Test::new();
+    let mut librarian = test.without_keyring();
+    // The first ones name some that come later.
+    let hosts = chain(&[("build", Some("inner")), ("inner", Some("gate")), ("gate", None)]);
+    let [build, inner, gate] = [0, 1, 2].map(|at: usize| hosts[at].0.clone());
+    librarian.handle(Request::ImportHosts(hosts), NOW).unwrap();
+    drop(librarian);
+
+    let mut librarian = test.without_keyring();
+    let library = librarian.library().unwrap();
+    assert_eq!(route(&library, &build).unwrap(), ["gate", "inner"]);
+    assert_eq!(route(&library, &gate).unwrap(), [""; 0]);
+    assert_eq!(names(library.behind(&gate)), ["inner"]);
+    // Nothing can go through itself, or through what is behind it.
+    assert_eq!(names(library.jump_hosts_for(Some(&gate))), [""; 0]);
+    assert_eq!(names(library.jump_hosts_for(Some(&inner))), ["gate"]);
+    assert_eq!(names(library.jump_hosts_for(None)), ["build", "inner", "gate"]);
+
+    for (id, others) in [(&gate, "inner"), (&inner, "build")] {
+        let error = librarian.handle(Request::DeleteSession(id.clone()), NOW).unwrap_err();
+        assert_eq!(error.to_string(), format!("This session is still the jump host for {others}."));
+    }
+    librarian.handle(save(Some(build), profile("build"), SecretChange::Keep), NOW).unwrap();
+    librarian.handle(Request::DeleteSession(inner), NOW).unwrap();
+    librarian.handle(Request::DeleteSession(gate), NOW).unwrap();
+    assert_eq!(names(librarian.library().unwrap().sessions.iter().collect()), ["build"]);
+}
+
+#[test]
+fn a_session_says_what_is_wrong_with_its_jump_hosts() {
+    let test = Test::new();
+    let mut librarian = test.without_keyring();
+    let hosts = chain(&[("build", Some("inner")), ("inner", Some("gate")), ("gate", None)]);
+    let [build, inner, gate] = [0, 1, 2].map(|at: usize| hosts[at].0.clone());
+    librarian.handle(Request::ImportHosts(hosts), NOW).unwrap();
+    let mut problem_with = |fields: SessionFields| {
+        librarian.handle(save(Some(gate.clone()), fields, SecretChange::Keep), NOW).unwrap();
+        let library = librarian.library().unwrap();
+        library.problem(library.session(&build).unwrap())
+    };
+    assert_eq!(problem_with(profile("gate")), None);
+    let nobody = SessionFields { username: None, ..profile("gate") };
+    let expected = "Its jump host gate needs details: Enter a username.";
+    assert_eq!(problem_with(nobody).as_deref(), Some(expected));
+    let desktop = SessionFields { protocol: Protocol::Rdp, ..profile("gate") };
+    let expected = "gate is not an SSH session, so it cannot be a jump host.";
+    assert_eq!(problem_with(desktop).as_deref(), Some(expected));
+    let circle = SessionFields { through: Some(inner), ..profile("gate") };
+    assert_eq!(problem_with(circle).as_deref(), Some("Its jump hosts lead in a circle."));
+}
+
+#[test]
+fn a_profile_never_names_a_jump_host_that_is_not_there() {
+    let test = Test::new();
+    let mut librarian = test.without_keyring();
+    let missing = SessionFields { through: Some(SessionId::generate()), ..profile("build") };
+    librarian.handle(save(None, missing, SecretChange::Keep), NOW).unwrap_err();
+    assert!(librarian.library().unwrap().sessions.is_empty(), "nothing is saved halfway");
 }
 
 #[test]

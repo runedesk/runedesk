@@ -16,14 +16,11 @@ use base64::engine::general_purpose::STANDARD;
 use client::{Attempt, Client, secret, until};
 use desktops::clipboard::{Clipboard, PICTURE, Said, TEXT};
 use desktops::devices::Heard;
-use desktops::{Cable, Desktops, Options, PASSWORD, QUARTERS, Rectangle, USER, Visitor};
+use desktops::{Cable, Desktops, Options, PASSWORD, QUARTERS, Rectangle, Visitor, fields, trusted};
 use egui::{Color32, ColorImage};
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use runedesk::librarian::{Request, SecretChange};
-use runedesk::model::{
-    AuthMethod, CredentialKind, Protocol, RdpOptions, SessionDraft, SessionFields, SessionId,
-    TrustedKey,
-};
+use runedesk::model::{AuthMethod, CredentialKind, RdpOptions, SessionFields, SessionId};
 use runedesk::platform::keyboard::{self, LockKeys, PAUSE};
 use runedesk::rdp::{
     self, MouseButton, MousePosition, Operation, Scancode, Signal, WheelRotations,
@@ -35,26 +32,6 @@ use runedesk::trust::{CERTIFICATE, fingerprint};
 use runedesk::workspace::{Opened, Question, SecretKind, Standing};
 use server::tunnels::free_port;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-
-fn fields(address: std::net::SocketAddr) -> SessionFields {
-    let mut draft = SessionDraft::new();
-    draft.set_protocol(Protocol::Rdp);
-    let mut fields = draft.fields;
-    fields.name = "desk".to_owned();
-    fields.host = address.ip().to_string();
-    fields.port = address.port();
-    fields.username = Some(USER.to_owned());
-    fields
-}
-
-fn trusted(address: std::net::SocketAddr, certificate: &[u8]) -> Request {
-    Request::TrustHost(TrustedKey {
-        host: address.ip().to_string(),
-        port: address.port(),
-        algorithm: CERTIFICATE.to_owned(),
-        public_key: STANDARD.encode(certificate),
-    })
-}
 
 /// A saved password for a computer whose certificate is trusted.
 fn ready(options: Options) -> (Desktops, Client, SessionId) {
@@ -667,9 +644,9 @@ fn on_a_movable_clock(
     session: &SessionId,
     during: impl AsyncFnOnce(UnboundedReceiver<Progress>, UnboundedSender<Input>),
 ) {
-    let desk = client.desk.clone();
+    let (desk, sign) = (client.desk.clone(), client.device.sign());
     let run = |connect, inbox, reports: UnboundedSender<Progress>| {
-        rdp::run(connect, inbox, desk, 0, move |progress| drop(reports.send(progress)))
+        rdp::run(connect, inbox, desk, sign, 0, move |progress| drop(reports.send(progress)))
     };
     client.on_a_movable_clock(session, run, during);
 }

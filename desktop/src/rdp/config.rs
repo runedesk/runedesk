@@ -1,5 +1,6 @@
 //! What a profile asks of the RDP client.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,10 +69,19 @@ impl Gate {
     }
 }
 
-/// Everything the client has to know before it connects. `address` is
-/// `host:port`, and `keyboard` a layout as Windows numbers them.
+/// Which server this is, and where to reach it.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    /// `host:port`. The certificate has to be for this one, whatever is in between.
+    pub address: &'a str,
+    /// Where to connect instead, if the way there leads through jump hosts.
+    pub relay: Option<SocketAddr>,
+}
+
+/// Everything the client has to know before it connects. `keyboard` is a layout as
+/// Windows numbers them.
 pub fn config(
-    address: &str,
+    place: Place,
     fields: &SessionFields,
     account: &Account,
     password: &Secret,
@@ -85,7 +95,7 @@ pub fn config(
     let platform = if cfg!(windows) { MajorPlatformType::WINDOWS } else { MajorPlatformType::UNIX };
     let clipboard =
         if fields.shares_clipboard() { ClipboardType::Enable } else { ClipboardType::Disable };
-    let destination = Destination::new(address).map_err(failed)?;
+    let destination = Destination::new(place.address).map_err(failed)?;
     let (gate, here) = (gate.clone(), destination.to_string());
     let mut builder = ConfigBuilder::new()
         .with_destination(destination)
@@ -119,6 +129,10 @@ pub fn config(
     if let Some(domain) = &account.domain {
         builder = builder.with_domain(domain);
     }
+    if let Some(relay) = place.relay {
+        let relay = Destination::from_parts(relay.ip().to_string(), relay.port());
+        builder = builder.with_initial_tcp_destination(relay);
+    }
     // The desktop then comes the way it does on Linux.
     #[cfg(windows)]
     if !crate::platform::video::has_media_foundation() {
@@ -132,6 +146,8 @@ pub fn config(
 mod tests {
     use super::*;
     use crate::model::{Protocol, RdpOptions, SessionDraft};
+
+    const DESK: Place<'static> = Place { address: "desk:3389", relay: None };
 
     fn fields(username: &str, domain: Option<&str>) -> SessionFields {
         let mut draft = SessionDraft::new();
@@ -168,8 +184,7 @@ mod tests {
             let account = Account::of(&fields).unwrap();
             let password = Secret::new("synthetic".to_owned());
             let (layout, gate) = (Layout::default(), Gate::default());
-            let config =
-                config("desk:3389", &fields, &account, &password, layout, 0, &gate).unwrap();
+            let config = config(DESK, &fields, &account, &password, layout, 0, &gate).unwrap();
             assert_eq!(config.connector().domain.as_deref(), expected);
         }
     }
@@ -182,7 +197,7 @@ mod tests {
         let password = Secret::new("synthetic".to_owned());
         let gate = Gate::default();
         let layout = Layout::default();
-        let config = config("desk:3389", &fields, &account, &password, layout, 0, &gate).unwrap();
+        let config = config(DESK, &fields, &account, &password, layout, 0, &gate).unwrap();
         let lets_through = config.certificate_validation_callback().unwrap();
         assert!(!lets_through(b"a certificate", "desk:3389", "nobody vouches for it"));
         assert_eq!(gate.held(), Some(b"a certificate".to_vec()));
@@ -194,13 +209,15 @@ mod tests {
         let account = Account::of(&fields).unwrap();
         let password = Secret::new("synthetic".to_owned());
         let layout = Layout::default();
-        for (address, others) in [
-            ("desk:3389", ["desk:3390", "desk.example:3389"]),
-            ("[::1]:3389", ["[::2]:3389", "desk:3389"]),
+        let relay = Some(([127, 0, 0, 1], 50_000).into());
+        for (place, others) in [
+            (DESK, ["desk:3390", "desk.example:3389"]),
+            (Place { address: "[::1]:3389", ..DESK }, ["[::2]:3389", "desk:3389"]),
+            (Place { relay, ..DESK }, ["127.0.0.1:50000", "desk:50000"]),
         ] {
             let mut gate = Gate::default();
             gate.trust(b"trusted".to_vec());
-            let config = config(address, &fields, &account, &password, layout, 0, &gate).unwrap();
+            let config = config(place, &fields, &account, &password, layout, 0, &gate).unwrap();
             let lets_through = config.certificate_validation_callback().unwrap();
             assert!(lets_through(b"trusted", &config.destination().to_string(), ""));
             for other in others {

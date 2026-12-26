@@ -14,7 +14,7 @@ use egui::{
 };
 use harness::{CTRL, Desktop, LOCKED, NOW, Options, at_server};
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
-use runedesk::model::TrustedKey;
+use runedesk::model::{SessionFields, TrustedKey};
 use runedesk::platform::files::Pick;
 use runedesk::platform::keyboard::EarlyKey;
 use runedesk::platform::viewer;
@@ -505,6 +505,25 @@ fn another_program_can_open_a_desktop_when_this_one_cannot() {
     desktop.type_text("build");
     desktop.right_click("build");
     assert!(desktop.shows("Connect") && !desktop.shows(&name), "it only knows remote desktops");
+}
+
+#[test]
+fn another_program_is_not_offered_for_a_desktop_behind_a_jump_host() {
+    let prepare = |store: &mut Store| {
+        let sessions = store.load().unwrap().sessions;
+        let named = |name| sessions.iter().find(|session| session.fields.name == name).unwrap();
+        let through = Some(named("build").id.clone());
+        let fields = SessionFields { through, ..named("lab").fields.clone() };
+        store.update_session(&named("lab").id, &fields, NOW).unwrap();
+    };
+    let mut desktop = Desktop::new(Options { prepare: Box::new(prepare), ..Options::default() });
+    let name = format!("Open in {}", viewer::NAME);
+    let connect = connecting(&mut desktop);
+    desktop.report(&connect, Progress::Failed("lab.example:3389 did not answer.".to_owned()));
+    assert!(!desktop.shows(&name), "it knows no way around");
+    desktop.click("Sessions");
+    desktop.right_click("lab");
+    assert!(desktop.shows("Connect") && !desktop.shows(&name));
 }
 
 #[test]

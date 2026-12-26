@@ -23,7 +23,7 @@ fn saves(name: &'static str) -> Box<dyn FnOnce(&mut Store)> {
         fields.name = name.to_owned();
         fields.protocol = Protocol::Local;
         fields.program = Some(PROGRAM.to_owned());
-        store.create_sessions(vec![fields], harness::NOW).unwrap();
+        store.create_session(fields, harness::NOW).unwrap();
     })
 }
 
@@ -46,8 +46,8 @@ fn a_terminal_on_this_computer_opens_in_a_new_tab_without_being_saved() {
     desktop.click("New tab");
     desktop.press(Key::Enter);
     let connect = desktop.connects().remove(0);
-    assert_eq!(connect.session.fields.protocol, Protocol::Local);
-    assert_eq!(connect.session.fields.program, None, "the usual shell");
+    assert_eq!(connect.target.session.fields.protocol, Protocol::Local);
+    assert_eq!(connect.target.session.fields.program, None, "the usual shell");
     assert!(desktop.shows("Starting Local terminal…"));
 
     desktop.report(&connect, Progress::Failed("synthetic".to_owned()));
@@ -115,7 +115,7 @@ fn the_form_asks_only_for_what_it_needs() {
     desktop.click("Save & open");
     desktop.wait_for("Close tools");
     let connect = desktop.connects().remove(0);
-    assert_eq!(connect.session.fields.program.as_deref(), Some("synthetic --flag"));
+    assert_eq!(connect.target.session.fields.program.as_deref(), Some("synthetic --flag"));
     let sessions = desktop.saved().sessions;
     let fields = &sessions.iter().find(|it| it.fields.name == "tools").unwrap().fields;
     assert_eq!((fields.protocol, fields.host.as_str()), (Protocol::Local, ""));

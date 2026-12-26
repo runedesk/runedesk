@@ -118,7 +118,7 @@ jobs:
           bash tests/openssh.sh cargo test --locked --test openssh -- --ignored \
             | tee "$RUNNER_TEMP/openssh.log"
           # Otherwise renamed tests would pass by not running at all.
-          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/openssh.log"
+          grep -q "test result: ok. 5 passed" "$RUNNER_TEMP/openssh.log"
 
       - name: Open the window on a virtual screen
         if: runner.os == 'Linux'

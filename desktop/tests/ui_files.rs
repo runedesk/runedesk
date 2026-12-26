@@ -1256,7 +1256,7 @@ fn files_of_another_server_are_not_taken_for_the_ones_of_this() {
     desktop.window.query_all_by_role(Role::Tab).find(is_nas).unwrap().click();
     desktop.window.run_ok();
     let again = connect_again(&mut desktop);
-    assert_eq!(again.connect.session.fields.host, "other.example");
+    assert_eq!(again.connect.target.session.fields.host, "other.example");
     let (ticket, work) = again.order(&desktop);
     assert_eq!(work, Work::List(None), "nobody has been there yet");
     assert_eq!(desktop.listed(), [""; 0]);

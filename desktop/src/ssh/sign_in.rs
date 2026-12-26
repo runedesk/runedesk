@@ -72,7 +72,7 @@ struct Try {
 
 impl Attempt {
     pub(super) async fn sign_in(&mut self, link: &mut Link) -> Outcome<()> {
-        let user = self.connect.session.fields.username.clone();
+        let user = self.current().session.fields.username.clone();
         let user = user.ok_or_else(|| Stop::because("Add a username before connecting."))?;
         // Asks which methods there are. A server without passwords lets us in.
         // Some have a person approve the visit before they answer even this.
@@ -81,7 +81,7 @@ impl Attempt {
             Answer::Welcome => return Ok(()),
             Answer::More(methods) | Answer::Refused(methods) => methods,
         };
-        let sign_in = self.connect.sign_in.clone();
+        let sign_in = self.current().sign_in.clone();
         let with_password = matches!(sign_in, SignIn::Password { .. });
         // Not worth asking anyone for a passphrase then.
         if !with_password && !methods.contains(&MethodKind::PublicKey) {
@@ -310,7 +310,7 @@ impl Attempt {
         let count = prompts.len();
         let prompts = prompts.into_iter().map(|it| (readable(&it.prompt), it.echo)).collect();
         let kind = SecretKind::Prompts { instructions: readable(instructions), prompts };
-        let request = SecretRequest { kind, problem, saved_but_locked: false, remember: None };
+        let request = SecretRequest { problem, ..SecretRequest::new(kind) };
         loop {
             match self.ask_secret(request.clone()).await? {
                 SecretAnswer::Given { values, .. } if values.len() == count => {

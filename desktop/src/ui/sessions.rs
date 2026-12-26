@@ -698,7 +698,7 @@ impl Sessions {
             if menu.item(open).clicked() {
                 scene.actions.push(Action::Connect(id.clone()));
             }
-            if fields.protocol == Protocol::Rdp && menu.item(widgets::open_viewer()).clicked() {
+            if fields.opens_in_viewer() && menu.item(widgets::open_viewer()).clicked() {
                 scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port));
             }
             let details =
@@ -771,6 +771,9 @@ impl Sessions {
         }
         if fields.protocol != Protocol::Local {
             widgets::note(ui, format!("Signs in with {}", sign_in_summary(scene, &id, fields)));
+        }
+        if let Some(jump_host) = fields.through.as_ref().and_then(|id| scene.library.session(id)) {
+            widgets::note(ui, format!("Connects through {}", jump_host.fields.name));
         }
         if let Some(folder) = &fields.folder {
             widgets::note(ui, format!("Folder: {folder}"));

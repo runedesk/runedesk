@@ -5,6 +5,9 @@
 //! RUNEDESK_WINDOWS=127.0.0.1:3389 RUNEDESK_WINDOWS_USER=remote \
 //!     RUNEDESK_WINDOWS_PASSWORD_FILE=<file> cargo test --test windows -- --ignored --test-threads 1
 //! ```
+//!
+//! With `RUNEDESK_JUMP_HOST=user@host:port` and `RUNEDESK_JUMP_HOST_KEY=<file>`, all of it goes
+//! through an SSH server. `RUNEDESK_WINDOWS` is then the address that this server knows.
 
 mod client;
 mod device;
@@ -19,10 +22,11 @@ use std::time::{Duration, Instant};
 use client::{Attempt, Client, secret, until};
 use egui::{Color32, ColorImage};
 use runedesk::librarian::{Request, SecretChange};
-use runedesk::model::{Protocol, RdpOptions, SessionDraft, SessionFields};
+use runedesk::model::{AuthMethod, Protocol, RdpOptions, SessionDraft, SessionFields, SshOptions};
 use runedesk::rdp::{MousePosition, Operation, Scancode, Signal};
 use runedesk::runtime::{Input, Progress};
 use runedesk::screen::{Change, Clip, Layout, ScreenSize};
+use runedesk::workspace::HostKeyOffer;
 
 /// Windows prepares an account at its first sign-in, which can take minutes.
 const SIGN_IN: Duration = Duration::from_secs(240);
@@ -51,6 +55,32 @@ fn fields(change: impl FnOnce(&mut RdpOptions)) -> SessionFields {
     fields
 }
 
+/// The SSH server to go through, if there is one.
+fn jump_host() -> Option<SessionFields> {
+    let address = std::env::var("RUNEDESK_JUMP_HOST").ok()?;
+    let mut fields = SessionFields::from_address(&address).unwrap();
+    fields.auth_method = AuthMethod::Key;
+    let key_path = Some(variable("RUNEDESK_JUMP_HOST_KEY"));
+    fields.ssh = Some(SshOptions { key_path, ..SshOptions::default() });
+    Some(fields)
+}
+
+/// Trusts every computer on the way. Returns what it said about the last one.
+fn connect(mut fields: SessionFields, password: &str) -> (Client, Attempt, HostKeyOffer) {
+    let mut client = Client::new();
+    fields.through = jump_host().map(|fields| client.save(fields, SecretChange::Keep));
+    let is_behind = fields.through.is_some();
+    let session = client.save(fields, SecretChange::Set(secret(password)));
+    let mut attempt = client.connect(&session);
+    if is_behind {
+        client.offer(&mut attempt);
+        client.send(&attempt, Input::Trust(true));
+    }
+    let offer = client.offer(&mut attempt);
+    client.send(&attempt, Input::Trust(true));
+    (client, attempt, offer)
+}
+
 /// A desktop that somebody is signed in to.
 struct Desktop {
     client: Client,
@@ -67,11 +97,7 @@ impl Drop for Desktop {
 impl Desktop {
     /// Trusts the computer on the way, and waits until it does what it is told.
     fn open(change: impl FnOnce(&mut RdpOptions)) -> Self {
-        let mut client = Client::new();
-        let session = client.save(fields(change), SecretChange::Set(secret(&password())));
-        let mut attempt = client.connect(&session);
-        let offer = client.offer(&mut attempt);
-        client.send(&attempt, Input::Trust(true));
+        let (mut client, mut attempt, offer) = connect(fields(change), &password());
         client.ask(Request::TrustHost(offer.key));
         client.opened(&mut attempt);
         let desktop = Self { client, attempt, questions: Cell::default() };
@@ -280,11 +306,7 @@ fn windows_follows_the_size_of_the_pane() {
 #[test]
 #[ignore = "needs a Windows for tests"]
 fn windows_asks_again_after_a_wrong_password_and_says_when_it_is_over() {
-    let mut client = Client::new();
-    let session = client.save(fields(|_| {}), SecretChange::Set(secret("not this one")));
-    let mut attempt = client.connect(&session);
-    client.offer(&mut attempt);
-    client.send(&attempt, Input::Trust(true));
+    let (client, mut attempt, _) = connect(fields(|_| {}), "not this one");
     let request = client.request(&mut attempt);
     let refused = "The server did not accept that name and password.";
     assert_eq!(request.problem.as_deref(), Some(refused));

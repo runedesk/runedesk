@@ -1,12 +1,10 @@
-//! The TCP connection under an SSH session.
+//! What is under an SSH session: a TCP connection, or a channel of a jump host.
 
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::TcpStream;
-use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -18,12 +16,15 @@ const ENOUGH: usize = 64 * 1024;
 /// it holds is bounded by how much the server allows to be on its way, and
 /// mostly by those who ask [`Backlog`] first.
 pub struct QueuedStream {
-    read: OwnedReadHalf,
+    read: Reader,
     /// `None` once russh is done. The task then sends what is left and ends.
     queue: Option<mpsc::UnboundedSender<Vec<u8>>>,
     load: watch::Sender<Load>,
     cut: oneshot::Receiver<()>,
 }
+
+pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
+pub type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// Holds the connection open. Dropping it ends everything that uses it.
 pub struct Line {
@@ -69,19 +70,29 @@ impl Backlog {
     }
 }
 
-pub fn open(socket: TcpStream) -> (QueuedStream, Line) {
-    let (read, mut write) = socket.into_split();
+/// `jump_host` is what waits to be sent to the server that passes all of this on.
+pub fn open(
+    (read, mut write): (Reader, Writer),
+    mut jump_host: Option<Backlog>,
+) -> (QueuedStream, Line) {
     let (queue, mut queued) = mpsc::unbounded_channel::<Vec<u8>>();
     let (load, backlog) = watch::channel(Load::default());
     let (hold, cut) = oneshot::channel();
     let sent = load.clone();
     let writer = tokio::spawn(async move {
         while let Some(bytes) = queued.recv().await {
+            if let Some(backlog) = &mut jump_host {
+                // Or it would all wait there, where nobody here sees it.
+                backlog.cleared().await;
+                backlog.adding();
+            }
             if write.write_all(&bytes).await.is_err() {
                 return; // The next write finds the queue closed.
             }
             sent.send_modify(|load| load.waiting -= bytes.len());
         }
+        // If this fails, the other side knows already that it is over.
+        let _ = write.shutdown().await;
     });
     let stream = QueuedStream { read, queue: Some(queue), load, cut };
     (stream, Line { writer, load: backlog, _cut: hold })
@@ -146,15 +157,20 @@ impl AsyncWrite for QueuedStream {
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt;
-    use tokio::net::TcpListener;
 
     use super::*;
 
+    /// Something under a session, and its other end.
+    fn pipe(size: usize) -> ((Reader, Writer), tokio::io::DuplexStream) {
+        let (here, there) = tokio::io::duplex(size);
+        let (read, write) = tokio::io::split(here);
+        ((Box::new(read), Box::new(write)), there)
+    }
+
     #[tokio::test]
     async fn whoever_sends_a_lot_waits_until_it_is_written() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let socket = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
-        let (mut stream, line) = open(socket);
+        let (ends, _there) = pipe(1024);
+        let (mut stream, line) = open(ends, None);
         let mut backlog = line.backlog();
         assert!(backlog.cleared().now_or_never().is_some(), "nothing was sent yet");
         backlog.adding();

@@ -332,6 +332,9 @@ pub struct SessionFields {
     /// The command line that a terminal on this computer runs in place of the usual
     /// shell.
     pub program: Option<String>,
+    /// The saved SSH session whose server is the jump host for this one. That one can
+    /// have a jump host as well.
+    pub through: Option<SessionId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -402,11 +405,18 @@ impl SessionFields {
         }
     }
 
+    /// Whether another program on this computer can open the desktop too. It would not
+    /// go through the jump host.
+    pub fn opens_in_viewer(&self) -> bool {
+        self.protocol == Protocol::Rdp && self.through.is_none()
+    }
+
     /// Whether both sign in at the same place in the same way. Only then may a
     /// secret that was saved for one be sent by the other.
     pub fn signs_in_like(&self, other: &Self) -> bool {
         fn sign_in(fields: &SessionFields) -> impl PartialEq + '_ {
-            let place = (fields.protocol, &fields.host, fields.port);
+            // Behind another jump host, the same address is another computer.
+            let place = (fields.protocol, &fields.host, fields.port, &fields.through);
             let who = (&fields.username, fields.domain());
             (place, who, fields.auth_method, &fields.credential_id, fields.key_path())
         }
@@ -417,13 +427,8 @@ impl SessionFields {
     /// turned into a new session. Anything else is just a search.
     pub fn from_address(text: &str) -> Option<Self> {
         let (user, address) = text.trim().rsplit_once('@')?;
-        let (host, port) = match address.rsplit_once(':') {
-            // More colons mean a bare IPv6 address, unless brackets mark its end.
-            Some((host, port)) if !host.contains(':') || host.ends_with(']') => {
-                (host, parse_port(port)?)
-            }
-            _ => (address, Protocol::Ssh.default_port()),
-        };
+        let (host, port) = split_port(address);
+        let port = port.map_or(Some(Protocol::Ssh.default_port()), parse_port)?;
         let host = parse_host(host).ok()?;
         if user.is_empty() || user.contains(char::is_whitespace) {
             return None;
@@ -494,6 +499,15 @@ const BAD_PORT: &str = "Use a port from 1 to 65535.";
 
 pub fn parse_port(text: &str) -> Option<u16> {
     text.trim().parse().ok().filter(|port| *port > 0)
+}
+
+/// Takes the port off an address that may have one.
+pub fn split_port(address: &str) -> (&str, Option<&str>) {
+    match address.rsplit_once(':') {
+        // More colons mean a bare IPv6 address, unless brackets mark its end.
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => (host, Some(port)),
+        _ => (address, None),
+    }
 }
 
 /// A host name or address as it is stored, or what is wrong with it. `[::1]` is
@@ -658,6 +672,7 @@ impl SessionDraft {
             ssh: None,
             rdp: None,
             program: None,
+            through: None,
         })
     }
 
@@ -729,6 +744,7 @@ fn normalized(mut fields: SessionFields) -> SessionFields {
         // Nothing would show them any more.
         fields.host.clear();
         fields.username = None;
+        fields.through = None;
     }
     fields.folder = non_blank(fields.folder);
     fields.notes = non_blank(fields.notes);
@@ -808,6 +824,7 @@ mod tests {
         assert!(differs(|it| it.username = Some("root".into())));
         assert!(differs(|it| it.auth_method = AuthMethod::Key));
         assert!(differs(|it| it.credential_id = Some("other".into())));
+        assert!(differs(|it| it.through = Some("bastion".into())));
         assert!(differs(|it| {
             let domain = Some("CORP".to_owned());
             it.rdp = Some(RdpOptions { domain, ..RdpOptions::default() });
@@ -862,6 +879,15 @@ mod tests {
         draft.set_protocol(Protocol::Rdp);
         assert!(draft.validate(|_| Some(CredentialKind::Key)).is_err());
         assert!(draft.validate(|_| Some(CredentialKind::Windows)).is_ok());
+    }
+
+    #[test]
+    fn a_terminal_on_this_computer_has_no_jump_host() {
+        let mut draft = draft();
+        draft.fields.through = Some("bastion".into());
+        assert_eq!(draft.validate(|_| None).unwrap().through, Some("bastion".into()));
+        draft.set_protocol(Protocol::Local);
+        assert_eq!(draft.validate(|_| None).unwrap().through, None);
     }
 
     #[test]

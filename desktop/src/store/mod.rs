@@ -39,6 +39,8 @@ pub enum StoreError {
     NotFound,
     #[error("This login is still used by {}.", .0.join(", "))]
     CredentialInUse(Vec<String>),
+    #[error("This session is still the jump host for {}.", .0.join(", "))]
+    JumpHostInUse(Vec<String>),
     #[error("Import needs an empty library. This one already has saved items.")]
     LibraryNotEmpty,
     #[error("The import did not verify: {0}. Nothing was changed.")]
@@ -236,10 +238,60 @@ impl Library {
         self.credential(id).map(|credential| credential.fields.kind)
     }
 
-    /// Why a session cannot be opened until someone edits it.
-    pub fn problem(&self, session: &Session) -> Option<&'static str> {
-        let problems = session.fields.problems(|id| self.kind_of(id));
-        problems.first().map(|problem| problem.message)
+    /// The jump hosts that lead to a session, the first one first, or why they lead
+    /// nowhere.
+    pub fn route(&self, session: &Session) -> Result<Vec<&Session>, String> {
+        let mut route: Vec<&Session> = Vec::new();
+        let mut next = session.fields.through.as_ref();
+        while let Some(id) = next {
+            let jump_host = self.session(id).ok_or("Its jump host no longer exists.")?;
+            let SessionFields { name, protocol, through, .. } = &jump_host.fields;
+            if *protocol != Protocol::Ssh {
+                return Err(format!("{name} is not an SSH session, so it cannot be a jump host."));
+            }
+            if *id == session.id || route.iter().any(|it| it.id == *id) {
+                return Err("Its jump hosts lead in a circle.".to_owned());
+            }
+            route.push(jump_host);
+            next = through.as_ref();
+        }
+        route.reverse();
+        Ok(route)
+    }
+
+    /// The sessions that connect through this one, in list order.
+    pub fn behind(&self, id: &SessionId) -> Vec<&Session> {
+        let sessions = self.sessions.iter();
+        sessions.filter(|session| session.fields.through.as_ref() == Some(id)).collect()
+    }
+
+    /// What can be the jump host for a session, in list order. One that is new has no ID.
+    pub fn jump_hosts_for(&self, id: Option<&SessionId>) -> Vec<&Session> {
+        let leads_back = |route: &[&Session]| route.iter().any(|it| Some(&it.id) == id);
+        let fits = |session: &&Session| {
+            session.fields.protocol == Protocol::Ssh
+                && Some(&session.id) != id
+                && self.route(session).is_ok_and(|route| !leads_back(&route))
+        };
+        self.sessions.iter().filter(fits).collect()
+    }
+
+    /// Why a session cannot be opened until someone edits it, or one of its jump hosts.
+    pub fn problem(&self, session: &Session) -> Option<String> {
+        let own_problem = |session: &Session| {
+            let problems = session.fields.problems(|id| self.kind_of(id));
+            problems.first().map(|problem| problem.message)
+        };
+        if let Some(problem) = own_problem(session) {
+            return Some(problem.to_owned());
+        }
+        match self.route(session) {
+            Ok(route) => route.into_iter().find_map(|jump_host| {
+                let problem = own_problem(jump_host)?;
+                Some(format!("Its jump host {} needs details: {problem}", jump_host.fields.name))
+            }),
+            Err(reason) => Some(reason),
+        }
     }
 }
 
@@ -274,22 +326,24 @@ impl Store {
     }
 
     pub fn create_session(&mut self, fields: SessionFields, now: Millis) -> Result<SessionId> {
-        Ok(self.create_sessions(vec![fields], now)?.remove(0))
+        let id = SessionId::generate();
+        self.create_sessions(vec![(id.clone(), fields)], now)?;
+        Ok(id)
     }
 
-    /// Adds profiles at the end of the list, all of them or none.
+    /// Adds profiles at the end of the list, all of them or none. They come with new IDs,
+    /// so that one can be the jump host for another.
     pub fn create_sessions(
         &mut self,
-        profiles: Vec<SessionFields>,
+        profiles: Vec<(SessionId, SessionFields)>,
         now: Millis,
-    ) -> Result<Vec<SessionId>> {
+    ) -> Result<()> {
         let next = "SELECT COALESCE(MAX(position), -1) + 1 FROM sessions";
         self.write(|transaction| {
             let first: i64 = transaction.query_row(next, [], |row| row.get(0))?;
-            let mut ids = Vec::new();
-            for (position, fields) in (first..).zip(profiles) {
+            for (position, (id, fields)) in (first..).zip(profiles) {
                 let session = Session {
-                    id: SessionId::generate(),
+                    id,
                     fields,
                     last_used_at: None,
                     created_at: now,
@@ -298,9 +352,8 @@ impl Store {
                     forwards: Vec::new(),
                 };
                 insert_session(transaction, &session, position)?;
-                ids.push(session.id);
             }
-            Ok(ids)
+            Ok(())
         })
     }
 
@@ -319,7 +372,7 @@ impl Store {
                 "UPDATE sessions SET name = ?2, protocol = ?3, host = ?4, port = ?5,
                     username = ?6, auth_method = ?7, credential_id = ?8, folder = ?9, tags = ?10,
                     notes = ?11, favorite = ?12, ssh_options = ?13, rdp_options = ?14,
-                    updated_at = ?15, program = ?16, missing_credential_id = NULL
+                    updated_at = ?15, program = ?16, through = ?17, missing_credential_id = NULL
                  WHERE id = ?1",
                 params![
                     id.as_str(),
@@ -338,14 +391,21 @@ impl Store {
                     fields.rdp.as_ref().map(to_json),
                     now,
                     fields.program,
+                    fields.through.as_ref().map(SessionId::as_str),
                 ],
             )?)
         })
     }
 
-    /// Deletes the profile and retires the secrets only it could use.
+    /// Deletes a profile that no other one connects through, and retires the secrets only
+    /// it could use.
     pub fn delete_session(&mut self, id: &SessionId) -> Result<()> {
         self.write(|transaction| {
+            let behind = "SELECT name FROM sessions WHERE through = ?1 ORDER BY position";
+            let behind = names(transaction, behind, id.as_str())?;
+            if !behind.is_empty() {
+                return Err(StoreError::JumpHostInUse(behind));
+            }
             retire(transaction, &SecretOwner::SessionPassword(id.clone()))?;
             retire(transaction, &SecretOwner::SessionPassphrase(id.clone()))?;
             found(transaction.execute("DELETE FROM sessions WHERE id = ?1", [id.as_str()])?)
@@ -491,12 +551,9 @@ impl Store {
     /// Deletes a credential nobody signs in with and retires its secret.
     pub fn delete_credential(&mut self, id: &CredentialId) -> Result<()> {
         self.write(|transaction| {
-            let mut statement = transaction.prepare(
-                "SELECT name FROM sessions
-                 WHERE credential_id = ?1 AND auth_method = 'credential' ORDER BY position",
-            )?;
-            let names = statement.query_map([id.as_str()], |row| row.get(0))?;
-            let users = names.collect::<rusqlite::Result<Vec<String>>>()?;
+            let users = "SELECT name FROM sessions
+                WHERE credential_id = ?1 AND auth_method = 'credential' ORDER BY position";
+            let users = names(transaction, users, id.as_str())?;
             if !users.is_empty() {
                 return Err(StoreError::CredentialInUse(users));
             }
@@ -745,6 +802,13 @@ fn import_difference(stored: &Library, plan: &ImportPlan) -> Option<&'static str
     }
 }
 
+/// The names that a query finds for an ID.
+fn names(connection: &Connection, sql: &str, id: &str) -> Result<Vec<String>> {
+    let mut statement = connection.prepare(sql)?;
+    let names = statement.query_map([id], |row| row.get(0))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
 fn found(changed_rows: usize) -> Result<()> {
     if changed_rows == 0 { Err(StoreError::NotFound) } else { Ok(()) }
 }
@@ -813,9 +877,9 @@ fn insert_session(connection: &Connection, session: &Session, position: i64) -> 
     connection.execute(
         "INSERT INTO sessions (id, position, name, protocol, host, port, username, auth_method,
             credential_id, missing_credential_id, folder, tags, notes, favorite, last_used_at,
-            created_at, updated_at, ssh_options, rdp_options, forwards, program)
+            created_at, updated_at, ssh_options, rdp_options, forwards, program, through)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21)",
+            ?19, ?20, ?21, ?22)",
         params![
             session.id.as_str(),
             position,
@@ -838,6 +902,7 @@ fn insert_session(connection: &Connection, session: &Session, position: i64) -> 
             fields.rdp.as_ref().map(to_json),
             to_json(&session.forwards),
             fields.program,
+            fields.through.as_ref().map(SessionId::as_str),
         ],
     )?;
     Ok(())
@@ -1006,6 +1071,7 @@ fn session(row: &Row<'_>) -> Result<Session> {
             ssh: ssh.map(|text| from_json(&text, "sessions.ssh_options")).transpose()?,
             rdp: rdp.map(|text| from_json(&text, "sessions.rdp_options")).transpose()?,
             program: row.get("program")?,
+            through: row.get::<_, Option<String>>("through")?.map(Into::into),
         },
         forwards: from_json(&row.get::<_, String>("forwards")?, "sessions.forwards")?,
         last_used_at: row.get("last_used_at")?,

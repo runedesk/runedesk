@@ -16,7 +16,7 @@ use runedesk::model::{
     TrustedKey,
 };
 use runedesk::platform::paths::AppPaths;
-use runedesk::runtime::{Connect, Connections, Input, Progress, SecretAnswer, SignIn};
+use runedesk::runtime::{Connect, Connections, Input, Progress, SecretAnswer, Target};
 use runedesk::screen::SharedScreen;
 use runedesk::store::{Library, SecretOwner};
 use runedesk::terminal::{SharedTerminal, Terminal};
@@ -200,10 +200,15 @@ impl Client {
 
     /// Trusts what the server will show, as if someone had done so before.
     pub fn trust(&mut self, server: &Server, host_key: &PrivateKey) {
+        self.trust_as(&server.address.ip().to_string(), server, host_key);
+    }
+
+    /// The same, for a server that has that name behind a jump host.
+    pub fn trust_as(&mut self, host: &str, server: &Server, host_key: &PrivateKey) {
         let line = host_key.public_key().to_openssh().unwrap();
         let mut words = line.split(' ').map(str::to_owned);
         let key = TrustedKey {
-            host: server.address.ip().to_string(),
+            host: host.to_owned(),
             port: server.address.port(),
             algorithm: words.next().unwrap(),
             public_key: words.next().unwrap(),
@@ -251,14 +256,12 @@ impl Client {
         connection: ConnectionId,
         terminal: SharedTerminal,
     ) -> Connect {
-        let profile = self.library.session(session).unwrap().clone();
-        let known = self.library.known_hosts.iter();
-        let known = known.filter(|it| it.is_at(&profile.fields.host, profile.fields.port));
+        let (library, home) = (&self.library, self.directory.path());
+        let session = library.session(session).unwrap();
         Connect {
             connection,
-            sign_in: SignIn::of(&profile, &self.library, self.directory.path()).unwrap(),
-            known_hosts: known.cloned().collect(),
-            session: profile,
+            target: Target::of(session, library, home).unwrap(),
+            jump_hosts: Target::route(session, library, home).unwrap(),
             terminal,
             screen: SharedScreen::default(),
         }

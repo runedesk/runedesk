@@ -87,10 +87,11 @@ impl Drop for ToShell {
 }
 
 fn serve(connect: Connect, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>, report: Report) {
-    let Connect { session, terminal, .. } = connect;
+    let Connect { target, terminal, .. } = connect;
+    let program = target.session.fields.program.as_deref();
     let size = terminal.lock().size();
     let options = Options {
-        shell: shell::command(session.fields.program.as_deref()),
+        shell: shell::command(program),
         working_directory: paths::home(),
         env: shell::environment(),
         ..Options::default()
@@ -98,7 +99,7 @@ fn serve(connect: Connect, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>,
     let pty = match tty::new(&options, window_size(size), 0) {
         Ok(pty) => pty,
         Err(error) => {
-            let program = session.fields.program.as_deref().unwrap_or(shell::USUAL);
+            let program = program.unwrap_or(shell::USUAL);
             return report(Progress::Failed(format!("Could not start {program}: {error}")));
         }
     };

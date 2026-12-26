@@ -21,7 +21,9 @@ use runedesk::files::{Answer, Contents, Kind, RemotePath, Ticket, Work};
 use runedesk::forward::State;
 use runedesk::librarian::SecretChange;
 use runedesk::metrics::{Report, Sample};
-use runedesk::model::{AuthMethod, ForwardDirection, Protocol, SessionDraft, SshOptions};
+use runedesk::model::{
+    AuthMethod, ForwardDirection, Protocol, SessionDraft, SessionFields, SshOptions,
+};
 use runedesk::runtime::{Input, Progress};
 use runedesk::terminal::Place;
 use server::tunnels::{Service, talk};
@@ -30,8 +32,8 @@ fn variable(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("openssh.sh sets {name}"))
 }
 
-/// Signs in with a key file, and trusts the server on the way.
-fn sign_in(client: &mut Client, protocol: Protocol) -> Attempt {
+/// A session that signs in with a key file.
+fn fields(protocol: Protocol) -> SessionFields {
     let mut fields = SessionDraft::new().fields;
     fields.name = "openssh".to_owned();
     fields.protocol = protocol;
@@ -41,7 +43,12 @@ fn sign_in(client: &mut Client, protocol: Protocol) -> Attempt {
     fields.auth_method = AuthMethod::Key;
     let key_path = Some(variable("RUNEDESK_SSHD_KEY"));
     fields.ssh = Some(SshOptions { key_path, ..SshOptions::default() });
-    let session = client.save(fields, SecretChange::Keep);
+    fields
+}
+
+/// Signs in, and trusts the server on the way.
+fn sign_in(client: &mut Client, protocol: Protocol) -> Attempt {
+    let session = client.save(fields(protocol), SecretChange::Keep);
     let mut attempt = client.connect(&session);
     client.offer(&mut attempt);
     client.send(&attempt, Input::Trust(true));
@@ -125,6 +132,47 @@ fn openssh_keeps_files_as_they_are() {
     let reason = screen.refusal(Work::Open(on_server(&closed)));
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(reason.ends_with("The server does not allow it."), "{reason}");
+}
+
+#[test]
+#[ignore = "needs the server that openssh.sh starts"]
+fn openssh_can_be_a_jump_host() {
+    let mut client = Client::new();
+    let gate = SessionFields { name: "gate".to_owned(), ..fields(Protocol::Ssh) };
+    let through = Some(client.save(gate, SecretChange::Keep));
+    // The same server once more, under the name that it has for itself.
+    let host = "localhost".to_owned();
+    let behind = SessionFields { host, through, ..fields(Protocol::Ssh) };
+    let session = client.save(behind.clone(), SecretChange::Keep);
+    let mut attempt = client.connect(&session);
+    for host in ["127.0.0.1", "localhost"] {
+        assert_eq!(client.offer(&mut attempt).key.host, host);
+        client.send(&attempt, Input::Trust(true));
+    }
+    client.opened(&mut attempt);
+    client.type_text(&attempt, "cd /usr && echo \"I am in $PWD\"\r");
+    attempt.wait_for("I am in /usr");
+
+    let folder = tempfile::tempdir().unwrap();
+    let bytes = noise(12 * 1024 * 1024 + 7);
+    let (out, there, back) =
+        (folder.path().join("out"), folder.path().join("there"), folder.path().join("back"));
+    fs::write(&out, &bytes).unwrap();
+    let mut screen = Screen::of(&client, &attempt);
+    let place = there.to_str().unwrap();
+    assert_eq!(screen.upload(&out, place, false), Answer::Done);
+    assert_eq!(screen.download(place, &back), Answer::Done);
+    assert!(fs::read(&back).unwrap() == bytes);
+    client.connections.close(attempt.connection);
+    client.expect_no_tasks();
+
+    // Nothing listens at this port.
+    let session = client.save(SessionFields { port: 1, ..behind }, SecretChange::Keep);
+    let mut attempt = client.connect(&session);
+    client.offer(&mut attempt);
+    client.send(&attempt, Input::Trust(true));
+    let expected = "The jump host gate could not connect to localhost:1.";
+    assert_eq!(client.failed(&mut attempt), expected);
 }
 
 #[test]

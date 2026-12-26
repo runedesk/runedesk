@@ -4,7 +4,7 @@ mod harness;
 
 use egui::{Key, Modifiers, Pos2, vec2};
 use harness::{CTRL, Desktop, NOW, Options, Scene, draw, listed, rows};
-use runedesk::model::{SessionDraft, SessionFields};
+use runedesk::model::{SessionDraft, SessionId};
 use runedesk::store::Library;
 
 const LAB: &str = "Lab, folder, 1 session, open";
@@ -26,7 +26,7 @@ fn with(sessions: &[(String, Option<&str>)]) -> Desktop {
         fields.folder = folder.map(str::to_owned);
         fields
     };
-    let sessions: Vec<SessionFields> = sessions.iter().map(fields).collect();
+    let sessions = sessions.iter().map(|it| (SessionId::generate(), fields(it))).collect();
     let prepare = Box::new(|store: &mut runedesk::store::Store| {
         store.create_sessions(sessions, NOW).unwrap();
     });

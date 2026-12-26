@@ -9,7 +9,7 @@ use super::secret_field::SecretField;
 use super::widgets::{self, field};
 use super::{Action, Scene};
 use crate::librarian::Request;
-use crate::model::host_port;
+use crate::model::{Session, host_port};
 use crate::runtime::{self, SecretAnswer};
 use crate::trust::CERTIFICATE;
 use crate::workspace::{HostKeyOffer, Question, SecretKind, SecretRequest, Standing, Tab};
@@ -88,7 +88,7 @@ impl Prompt {
                 return;
             }
             Question::Trust(offer) => self
-                .trust(ui, scene, offer, arrived)
+                .trust(ui, scene, tab, offer, arrived)
                 .or(canceled.then_some(false))
                 .map(runtime::Input::Trust),
             // RuneDesk was locked when it was needed, and nobody sees this while it is.
@@ -110,6 +110,7 @@ impl Prompt {
         &mut self,
         ui: &mut Ui,
         scene: &mut Scene,
+        tab: &Tab,
         offer: &HostKeyOffer,
         focus: bool,
     ) -> Option<bool> {
@@ -147,6 +148,10 @@ impl Prompt {
                 &[]
             }
         };
+        let target = &tab.session.fields;
+        if !(offer.key.host.eq_ignore_ascii_case(&target.host) && offer.key.port == target.port) {
+            on_the_way(ui, "This server", tab);
+        }
         ui.add_space(4.0);
         for known in known {
             fingerprint(ui, "Trusted until now", known);
@@ -202,7 +207,11 @@ impl Prompt {
         let is_key = matches!(request.kind, SecretKind::PrivateKey { .. });
         let mut send = keyboard && !is_key && self.enter(ui);
 
-        widgets::heading(ui, &title(tab, &request.kind));
+        let session = request.jump_host.as_deref().unwrap_or(&tab.session);
+        widgets::heading(ui, &title(session, &request.kind));
+        if let Some(jump_host) = &request.jump_host {
+            on_the_way(ui, &jump_host.fields.name, tab);
+        }
         if let SecretKind::Prompts { instructions, .. } = &request.kind
             && !instructions.is_empty()
         {
@@ -234,9 +243,9 @@ impl Prompt {
             ui.memory_mut(|memory| memory.request_focus(*id));
         }
         // Only for the session as it is saved now.
-        let saved = scene.library.session(&tab.session.id);
+        let saved = scene.library.session(&session.id);
         let can_save = scene.vault.unavailable.is_none()
-            && saved.is_some_and(|saved| saved.fields.signs_in_like(&tab.session.fields));
+            && saved.is_some_and(|saved| saved.fields.signs_in_like(&session.fields));
         if request.remember.is_some() && can_save {
             let label = match &request.kind {
                 SecretKind::Password { credential: Some(name) }
@@ -295,20 +304,26 @@ fn touch(ui: &mut Ui, key: &str) -> bool {
     ui.add(Button::new("Cancel")).clicked()
 }
 
+/// Explains why a question is about another server than the one of the session.
+fn on_the_way(ui: &mut Ui, jump_host: &str, tab: &Tab) {
+    let target = &tab.session.fields.name;
+    widgets::note(ui, format!("{jump_host} is a jump host on the way to {target}."));
+}
+
 fn fingerprint(ui: &mut Ui, label: &str, fingerprint: &str) {
     widgets::note(ui, label);
     ui.label(RichText::new(fingerprint).monospace());
 }
 
-fn title(tab: &Tab, kind: &SecretKind) -> String {
-    let target = tab.session.fields.target();
+fn title(session: &Session, kind: &SecretKind) -> String {
+    let target = session.fields.target();
     match kind {
         SecretKind::Password { credential: None } => format!("Password for {target}"),
         SecretKind::Password { credential: Some(name) } => format!("Password of {name}"),
         SecretKind::PrivateKey { credential } => format!("Private key of {credential}"),
         SecretKind::Passphrase { key } => format!("Passphrase of {key}"),
         SecretKind::Pin { key } => format!("PIN of the security key for {key}"),
-        SecretKind::Prompts { .. } => format!("{} asks", tab.session.fields.host),
+        SecretKind::Prompts { .. } => format!("{} asks", session.fields.host),
     }
 }
 

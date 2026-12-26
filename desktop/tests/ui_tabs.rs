@@ -43,7 +43,7 @@ fn a_new_tab_offers_this_computer_and_every_session() {
     assert!(desktop.is_focused("Search sessions or commands"));
     desktop.type_text("nas");
     desktop.press(Key::Enter);
-    assert_eq!(desktop.connects()[0].session.fields.name, "nas");
+    assert_eq!(desktop.connects()[0].target.session.fields.name, "nas");
     assert_eq!(tabs(&desktop), ["nas"]);
 
     // From a tab as well, and a way back.
@@ -52,7 +52,7 @@ fn a_new_tab_offers_this_computer_and_every_session() {
     assert_eq!(tabs(&desktop), ["nas"]);
     desktop.click("New tab");
     desktop.press(Key::Enter);
-    assert_eq!(desktop.connects()[1].session.fields.protocol, Protocol::Local);
+    assert_eq!(desktop.connects()[1].target.session.fields.protocol, Protocol::Local);
     assert_eq!(tabs(&desktop), ["nas", "Local terminal"]);
 }
 
@@ -67,7 +67,7 @@ fn a_copy_of_a_tab_has_a_connection_of_its_own() {
     desktop.click("Duplicate");
     assert_eq!(tabs(&desktop), ["build", "build (2)", "nas"]);
     let copy = desktop.connects().pop().unwrap();
-    assert_eq!(copy.session, first.session);
+    assert_eq!(copy.target.session, first.target.session);
     assert_ne!(copy.connection, first.connection);
 
     // What is typed goes to the copy, which is in front.

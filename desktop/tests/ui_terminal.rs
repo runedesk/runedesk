@@ -42,10 +42,9 @@ fn offer(standing: Standing) -> Question {
 
 fn password(problem: Option<&str>) -> Question {
     Question::Secret(SecretRequest {
-        kind: SecretKind::Password { credential: None },
         problem: problem.map(str::to_owned),
-        saved_but_locked: false,
         remember: Some(false),
+        ..SecretRequest::new(SecretKind::Password { credential: None })
     })
 }
 
@@ -53,8 +52,7 @@ fn password(problem: Option<&str>) -> Question {
 fn prompts(prompts: &[(&str, bool)]) -> Question {
     let prompts = prompts.iter().map(|(text, visible)| ((*text).to_owned(), *visible)).collect();
     let kind = SecretKind::Prompts { instructions: "Look at your phone.".to_owned(), prompts };
-    let request = SecretRequest { kind, problem: None, saved_but_locked: false, remember: None };
-    Question::Secret(request)
+    Question::Secret(SecretRequest::new(kind))
 }
 
 /// `web-a`, just before it can sign in.
@@ -265,7 +263,7 @@ fn connecting_once_puts_nothing_on_record() {
 
     // The library works in order, so a key would be saved before this.
     desktop.report(&connect, Progress::Opened);
-    let session = connect.session.id.clone();
+    let session = connect.target.session.id.clone();
     let used = |library: &Library| library.session(&session).unwrap().last_used_at.is_some();
     let saved = desktop.wait_until_saved("the time of the last use", used);
     assert!(saved.known_hosts.is_empty());
@@ -487,6 +485,34 @@ fn a_password_is_remembered_again_only_for_a_session_that_is_still_there() {
 }
 
 #[test]
+fn a_question_says_when_it_is_about_a_jump_host() {
+    let mut desktop = Desktop::new(shared());
+    let library = desktop.saved();
+    let gate = library.sessions.iter().find(|session| session.fields.name == "web-b").unwrap();
+    desktop.type_text("web-a");
+    desktop.press(Key::Enter);
+    let connect = desktop.connects().pop().unwrap();
+    let Question::Trust(own) = offer(Standing::New) else { unreachable!() };
+    let key = TrustedKey { host: gate.fields.host.clone(), ..own.key.clone() };
+    let note = "This server is a jump host on the way to web-a.";
+    desktop.report(&connect, Progress::Asked(Question::Trust(HostKeyOffer { key, ..own.clone() })));
+    assert!(desktop.shows(note));
+    desktop.report(&connect, Progress::Asked(Question::Trust(own)));
+    assert!(!desktop.shows(note));
+
+    let Question::Secret(own) = password(None) else { unreachable!() };
+    let jump_host = Some(Box::new(gate.clone()));
+    let about_gate = SecretRequest { jump_host, ..own.clone() };
+    desktop.report(&connect, Progress::Asked(Question::Secret(about_gate)));
+    assert!(desktop.shows(&format!("Password for {}", gate.fields.target())));
+    assert!(desktop.shows("web-b is a jump host on the way to web-a."));
+    assert!(desktop.shows("Remember it"));
+    desktop.report(&connect, Progress::Asked(Question::Secret(own)));
+    assert!(desktop.shows("Password for deploy@web-a.example"));
+    assert!(!desktop.shows("is a jump host on the way"));
+}
+
+#[test]
 fn a_security_key_is_touched_or_given_up() {
     let mut desktop = Desktop::new(shared());
     desktop.type_text("web-a");
@@ -494,12 +520,9 @@ fn a_security_key_is_touched_or_given_up() {
     let connect = desktop.connects().pop().unwrap();
     let touch = || Question::Touch { key: "id_ed25519_sk".to_owned() };
     let pin = |problem: Option<&str>| {
-        Question::Secret(SecretRequest {
-            kind: SecretKind::Pin { key: "id_ed25519_sk".to_owned() },
-            problem: problem.map(str::to_owned),
-            saved_but_locked: false,
-            remember: None,
-        })
+        let kind = SecretKind::Pin { key: "id_ed25519_sk".to_owned() };
+        let problem = problem.map(str::to_owned);
+        Question::Secret(SecretRequest { problem, ..SecretRequest::new(kind) })
     };
     // Both come at once from a device that has a PIN.
     let connection = connect.connection;
@@ -698,7 +721,7 @@ fn a_split_has_two_connections_and_one_keyboard() {
     let wide = left.terminal.lock().size();
     desktop.click("Split");
     let right = desktop.connects().pop().unwrap();
-    assert_eq!(right.session.id, left.session.id);
+    assert_eq!(right.target.session.id, left.target.session.id);
     assert!(right.connection != left.connection);
     desktop.report(&right, Progress::Opened);
     let half = left.terminal.lock().size();
@@ -1232,7 +1255,7 @@ fn an_edit_does_not_change_where_an_open_tab_leads() {
     // Beside it goes the same server, not the new one.
     desktop.click("Split");
     let beside = desktop.connects().pop().unwrap();
-    assert_eq!(beside.session.fields.host, "web-a.example");
+    assert_eq!(beside.target.session.fields.host, "web-a.example");
     desktop.report(&beside, Progress::Asked(password(None)));
     assert!(desktop.shows("Password for deploy@web-a.example"));
     assert!(!desktop.shows("Remember it"), "it is not the password of the session any more");
@@ -1247,7 +1270,7 @@ fn an_edit_does_not_change_where_an_open_tab_leads() {
     desktop.type_text("web-a");
     desktop.press(Key::Enter);
     let new = desktop.connects().pop().unwrap();
-    assert_eq!(new.session.fields.host, "elsewhere.example");
+    assert_eq!(new.target.session.fields.host, "elsewhere.example");
     desktop.report(&new, Progress::Asked(password(None)));
     assert!(desktop.shows("Remember it"));
     assert!(!desktop.ended().contains(&connect.connection), "the open one goes on");
@@ -1375,7 +1398,7 @@ fn a_secret_someone_looked_at_is_masked_again() {
     assert!(!desktop.is_readable("Password"), "a lock");
 
     let kind = SecretKind::PrivateKey { credential: "deploy".to_owned() };
-    let request = SecretRequest { kind, problem: None, saved_but_locked: false, remember: None };
+    let request = SecretRequest::new(kind);
     desktop.report(&connect, Progress::Asked(Question::Secret(request)));
     desktop.fill("Private key", "typed");
     desktop.click("Show the key");
@@ -1829,6 +1852,13 @@ fn scenes() -> Vec<Scene> {
         ("trust-light", light, |desktop| ask(desktop, offer(Standing::New))),
         ("password", shared, |desktop| {
             ask(desktop, password(Some("The server did not accept that password.")));
+        }),
+        ("password-jump-host", shared, |desktop| {
+            let library = desktop.saved();
+            let gate = library.sessions.into_iter().find(|it| it.fields.name == "web-b").unwrap();
+            let Question::Secret(own) = password(None) else { unreachable!() };
+            let request = SecretRequest { jump_host: Some(Box::new(gate)), ..own };
+            ask(desktop, Question::Secret(request));
         }),
         ("touch", shared, |desktop| {
             ask(desktop, Question::Touch { key: "id_ed25519_sk".to_owned() });

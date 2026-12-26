@@ -1,11 +1,15 @@
 //! A read-only preview of the hosts in an OpenSSH client configuration.
 //!
-//! Only plain `Host` aliases and the four settings RuneDesk can use are read.
+//! Only plain `Host` aliases and the five settings RuneDesk can use are read.
 //! Nothing is executed, and anything skipped is reported instead of guessed.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use crate::model::{AuthMethod, Protocol, SessionFields, SshOptions, parse_port};
+use crate::model::{
+    AuthMethod, Protocol, SessionFields, SessionId, SshOptions, host_port, parse_host, parse_port,
+    split_port,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigHost {
@@ -14,10 +18,13 @@ pub struct ConfigHost {
     pub port: u16,
     pub username: Option<String>,
     pub key_path: Option<String>,
+    /// The alias of its jump host, which is among the hosts as well.
+    pub through: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigPreview {
+    /// The aliases, and behind them the jump hosts that have none.
     pub hosts: Vec<ConfigHost>,
     pub skipped: Vec<Skipped>,
 }
@@ -41,6 +48,16 @@ struct Settings {
     port: Option<u16>,
     username: Option<String>,
     key_path: Option<String>,
+    /// `Some(None)` is `ProxyJump none`. No later line can add a jump host then.
+    jump_host: Option<Option<JumpHost>>,
+}
+
+/// What `ProxyJump` names: `[user@]host[:port]`. The host can be an alias.
+#[derive(Clone)]
+struct JumpHost {
+    host: String,
+    port: Option<u16>,
+    username: Option<String>,
 }
 
 /// The aliases found so far, in the order they first appear.
@@ -74,7 +91,7 @@ impl ConfigPreview {
                     in_host = false;
                     preview.skip(line, "Match blocks are not evaluated".to_owned());
                 }
-                "hostname" | "port" | "user" | "identityfile" if in_host => {
+                "hostname" | "port" | "user" | "identityfile" | "proxyjump" if in_host => {
                     let Some(value) = arguments.into_iter().next() else {
                         preview.skip(line, format!("{keyword} has no value"));
                         continue;
@@ -87,8 +104,20 @@ impl ConfigPreview {
             }
         }
         found.add(block);
-        preview.hosts = found.0.into_iter().map(ConfigHost::new).collect();
+        preview.hosts = found.into_hosts();
         preview
+    }
+
+    /// The hosts as sessions that are not saved yet.
+    pub fn sessions(&self) -> Vec<(SessionId, SessionFields)> {
+        let hosts = self.hosts.iter();
+        let ids: HashMap<_, _> =
+            hosts.map(|host| (host.alias.as_str(), SessionId::generate())).collect();
+        let session = |host: &ConfigHost| {
+            let through = host.through.as_ref().map(|alias| ids[alias.as_str()].clone());
+            (ids[host.alias.as_str()].clone(), SessionFields { through, ..host.fields() })
+        };
+        self.hosts.iter().map(session).collect()
     }
 
     fn skip(&mut self, line: usize, reason: String) {
@@ -107,6 +136,67 @@ impl Found {
             }
         }
     }
+
+    fn settings_of(&self, alias: &str) -> Option<&Settings> {
+        self.0.iter().find(|(known, _)| known == alias).map(|(_, settings)| settings)
+    }
+
+    /// Also makes hosts of the jump hosts that are no alias.
+    fn into_hosts(mut self) -> Vec<ConfigHost> {
+        let mut hosts = Vec::new();
+        while let Some((alias, settings)) = self.0.get(hosts.len()).cloned() {
+            let jump_host = settings.jump_host.clone().flatten();
+            if let Some(jump_host) = &jump_host
+                && self.settings_of(&jump_host.name()).is_none()
+            {
+                // As in OpenSSH, what is said about an alias still counts, except for what
+                // is said here.
+                let known = self.settings_of(&jump_host.host).cloned().unwrap_or_default();
+                let settings = Settings {
+                    host: known.host.or(Some(jump_host.host.clone())),
+                    port: jump_host.port.or(known.port),
+                    username: jump_host.username.clone().or(known.username),
+                    ..known
+                };
+                self.0.push((jump_host.name(), settings));
+            }
+            hosts.push(ConfigHost::new(alias, settings, jump_host.map(|it| it.name())));
+        }
+        hosts
+    }
+}
+
+impl JumpHost {
+    /// `None` is no jump host.
+    fn parse(text: &str) -> Result<Option<Self>, String> {
+        if text.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        if text.contains(',') {
+            return Err(format!("ProxyJump with several hosts in {text}"));
+        }
+        if text.contains('%') {
+            return Err(format!("ProxyJump token in {text}"));
+        }
+        let address = text.strip_prefix("ssh://").unwrap_or(text);
+        let (username, address) = match address.rsplit_once('@') {
+            Some((username, address)) => (Some(username.to_owned()), address),
+            None => (None, address),
+        };
+        let (host, port) = split_port(address);
+        let bad = || format!("ProxyJump {text} is not a host");
+        let host = parse_host(host).map_err(|_| bad())?;
+        let port = port.map(|port| parse_port(port).ok_or_else(bad)).transpose()?;
+        Ok(Some(Self { host, port, username }))
+    }
+
+    /// The alias it is, or what to call it if it says more than that.
+    fn name(&self) -> String {
+        let Self { host, port, username } = self;
+        let user = username.as_ref().map(|username| format!("{username}@")).unwrap_or_default();
+        let address = port.map_or_else(|| host.clone(), |port| host_port(host, port));
+        user + &address
+    }
 }
 
 impl Settings {
@@ -120,6 +210,7 @@ impl Settings {
         first(&mut self.port, &later.port);
         first(&mut self.username, &later.username);
         first(&mut self.key_path, &later.key_path);
+        first(&mut self.jump_host, &later.jump_host);
     }
 
     /// Like OpenSSH, keeps the first value given for each setting.
@@ -132,6 +223,7 @@ impl Settings {
                 return Err(format!("IdentityFile token in {value}"));
             }
             "identityfile" => _ = self.key_path.get_or_insert_with(|| expand_home(value, home)),
+            "proxyjump" => _ = self.jump_host.get_or_insert(JumpHost::parse(value)?),
             _ => match parse_port(value) {
                 Some(port) => _ = self.port.get_or_insert(port),
                 None => return Err(format!("port {value} is not from 1 to 65535")),
@@ -187,37 +279,39 @@ pub fn expand_home(path: &str, home: &Path) -> String {
 }
 
 impl ConfigHost {
-    fn new((alias, settings): (String, Settings)) -> Self {
-        let Settings { host, port, username, key_path } = settings;
+    fn new(alias: String, settings: Settings, through: Option<String>) -> Self {
+        let Settings { host, port, username, key_path, .. } = settings;
         Self {
             host: host.unwrap_or_else(|| alias.clone()),
             port: port.unwrap_or(Protocol::Ssh.default_port()),
             username,
             key_path,
+            through,
             alias,
         }
     }
 
-    pub fn into_fields(self) -> SessionFields {
+    /// Everything but the jump host, which needs an ID.
+    fn fields(&self) -> SessionFields {
         let auth_method =
             if self.key_path.is_some() { AuthMethod::Key } else { AuthMethod::Password };
+        let ssh = SshOptions { key_path: self.key_path.clone(), ..SshOptions::default() };
         SessionFields {
-            name: self.alias,
+            name: self.alias.clone(),
             protocol: Protocol::Ssh,
-            host: self.host,
+            host: self.host.clone(),
             port: self.port,
-            username: self.username,
+            username: self.username.clone(),
             auth_method,
             credential_id: None,
             folder: Some("Imported".to_owned()),
             tags: vec!["ssh-config".to_owned()],
             notes: None,
             favorite: false,
-            ssh: self
-                .key_path
-                .map(|path| SshOptions { key_path: Some(path), ..SshOptions::default() }),
+            ssh: Some(ssh).filter(|ssh| *ssh != SshOptions::default()),
             rdp: None,
             program: None,
+            through: None,
         }
     }
 }
@@ -296,8 +390,73 @@ mod tests {
 
     #[test]
     fn imported_hosts_without_a_user_need_completing() {
-        let host = parse("Host a\n").hosts.remove(0);
-        let fields = host.into_fields();
+        let (_, fields) = parse("Host a\n").sessions().remove(0);
         assert_eq!((fields.username, fields.auth_method), (None, AuthMethod::Password));
+    }
+
+    /// Whether a line counts is what `ssh -G` of OpenSSH 10.3 says.
+    #[test]
+    fn the_first_jump_host_counts_also_if_it_is_none() {
+        let preview = parse(
+            "Host bastion\nHost a\n ProxyJump bastion\n ProxyJump other\n\
+             Host b\n ProxyJump NONE\n ProxyJump bastion\n\
+             Host c\n Port 2200\nHost c\n ProxyJump bastion\n",
+        );
+        assert_eq!(preview.skipped, []);
+        let through: Vec<_> =
+            preview.hosts.iter().map(|it| (it.alias.as_str(), it.through.as_deref())).collect();
+        let bastion = Some("bastion");
+        assert_eq!(through, [("bastion", None), ("a", bastion), ("b", None), ("c", bastion)]);
+    }
+
+    #[test]
+    fn a_jump_host_that_is_no_alias_becomes_a_host() {
+        let preview = parse(
+            "Host db\n ProxyJump root@gate:2222\nHost web\n ProxyJump ssh://root@gate:2222\n\
+             Host nas\n ProxyJump dev@[2001:db8::1]:2200\nHost mail\n ProxyJump relay.example\n\
+             Host gate\n HostName 192.0.2.1\n Port 22\n User dev\n IdentityFile /keys/gate\n\
+             \u{20}ProxyJump outer\nHost outer\n",
+        );
+        assert_eq!(preview.skipped, []);
+        let hosts: Vec<_> = preview
+            .hosts
+            .iter()
+            .map(|it| (it.alias.as_str(), it.host.as_str(), it.port, it.through.as_deref()))
+            .collect();
+        let expected = [
+            ("db", "db", 22, Some("root@gate:2222")),
+            ("web", "web", 22, Some("root@gate:2222")),
+            ("nas", "nas", 22, Some("dev@[2001:db8::1]:2200")),
+            ("mail", "mail", 22, Some("relay.example")),
+            ("gate", "192.0.2.1", 22, Some("outer")),
+            ("outer", "outer", 22, None),
+            ("root@gate:2222", "192.0.2.1", 2222, Some("outer")),
+            ("dev@[2001:db8::1]:2200", "2001:db8::1", 2200, None),
+            ("relay.example", "relay.example", 22, None),
+        ];
+        assert_eq!(hosts, expected);
+        let gate = &preview.hosts[6];
+        assert_eq!(gate.username.as_deref(), Some("root"));
+        assert_eq!(gate.key_path.as_deref(), Some("/keys/gate"), "the alias still counts");
+    }
+
+    #[test]
+    fn a_jump_host_that_cannot_be_imported_is_reported() {
+        let preview = parse(
+            "Host a\n ProxyJump one,two\nHost b\n ProxyJump %r@gate\nHost c\n ProxyJump gate:0\n",
+        );
+        let lines: Vec<_> = preview.skipped.iter().map(|skipped| skipped.line).collect();
+        assert_eq!(lines, [2, 4, 6]);
+        assert!(preview.skipped[0].reason.contains("several hosts"), "{:?}", preview.skipped);
+        assert_eq!(preview.hosts.len(), 3);
+        assert!(preview.hosts.iter().all(|host| host.through.is_none()));
+    }
+
+    #[test]
+    fn sessions_from_a_file_name_their_jump_hosts() {
+        let sessions = parse("Host db\n ProxyJump bastion\nHost bastion\n").sessions();
+        let [(_, db), (bastion, _)] = sessions.as_slice() else { panic!("{sessions:?}") };
+        assert_eq!(db.through.as_ref(), Some(bastion));
+        assert_eq!(sessions[1].1.through, None);
     }
 }

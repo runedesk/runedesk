@@ -703,12 +703,8 @@ fn a_waiting_connection_goes_on_after_a_touch() {
     lock_from_now_on(&mut desktop, &device);
     let connect = desktop.open("web-a");
     desktop.click("Lock");
-    let request = SecretRequest {
-        kind: SecretKind::Password { credential: None },
-        problem: None,
-        saved_but_locked: true,
-        remember: None,
-    };
+    let kind = SecretKind::Password { credential: None };
+    let request = SecretRequest { saved_but_locked: true, ..SecretRequest::new(kind) };
     desktop.report(&connect, Progress::Asked(Question::Secret(request)));
     desktop.inputs(&connect);
     desktop.click("Unlock");
