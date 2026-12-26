@@ -97,7 +97,7 @@ cargo fmt --all -- --check
 
 `cargo run` uses the same folder as an installed RuneDesk. For a separate one, set `LOCALAPPDATA` on Windows or `XDG_DATA_HOME` on Linux first.
 
-Some tests need a machine that nobody uses, because they press keys, start servers or install packages. `cargo test` leaves those out, and [`ci.yml`](.github/workflows/ci.yml) and [`packages.yml`](.github/workflows/packages.yml) run them.
+Some tests need a machine that nobody uses, because they press keys, start servers or install packages. `cargo test` leaves those out, and [`ci.yml`](.github/workflows/ci.yml) and [`packages.yml`](.github/workflows/packages.yml) run them. A pull request that only changes texts or pictures runs no tests.
 
 [Building and releasing](docs/building.md) says how the packages and a version are made, and [How RuneDesk behaves, and why](docs/design.md) has the decisions behind it.
 
