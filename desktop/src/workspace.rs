@@ -25,6 +25,8 @@ pub enum Question {
     /// itself says when that has happened.
     Touch {
         key: String,
+        /// What the jump host is called that this is for. `None` if it is for the session.
+        jump_host: Option<String>,
     },
 }
 
@@ -110,6 +112,8 @@ pub struct Tab {
     pub id: TabId,
     /// The profile as it was when this tab connected. Later edits do not apply.
     pub session: Session,
+    /// The jump hosts that led there, the first one first. They were like this then, too.
+    pub jump_hosts: Vec<Session>,
     pub connection: ConnectionId,
     pub state: TabState,
     /// Output received while the tab was out of sight.
@@ -216,11 +220,17 @@ impl Workspace {
     }
 
     /// The tab where a profile can be opened. One that is still connected to
-    /// where the profile pointed before an edit is not.
-    pub fn place_for(&self, session: &Session) -> Option<&Tab> {
+    /// where the profile or its jump hosts pointed before an edit is not.
+    pub fn place_for(&self, session: &Session, jump_hosts: &[&Session]) -> Option<&Tab> {
+        let leads_there = |tab: &Tab| {
+            let is_like =
+                |(then, now): (&Session, &&Session)| then.fields.signs_in_like(&now.fields);
+            tab.session.fields.signs_in_like(&session.fields)
+                && tab.jump_hosts.len() == jump_hosts.len()
+                && tab.jump_hosts.iter().zip(jump_hosts).all(is_like)
+        };
         self.most_alive(|tab| {
-            tab.session.id == session.id
-                && (tab.state.can_retry() || tab.session.fields.signs_in_like(&session.fields))
+            tab.session.id == session.id && (tab.state.can_retry() || leads_there(tab))
         })
     }
 
@@ -236,8 +246,8 @@ impl Workspace {
     }
 
     /// Opens a profile, or brings its existing tab to the front.
-    pub fn open(&mut self, session: Session) -> Opened {
-        if let Some(existing) = self.place_for(&session).map(|tab| tab.id) {
+    pub fn open(&mut self, session: Session, jump_hosts: &[&Session]) -> Opened {
+        if let Some(existing) = self.place_for(&session, jump_hosts).map(|tab| tab.id) {
             self.focus(existing);
             return Opened::Existing(existing);
         }
@@ -286,6 +296,7 @@ impl Workspace {
         self.tabs.push(Tab {
             id,
             session,
+            jump_hosts: Vec::new(),
             connection,
             state: TabState::Connecting,
             unread: 0,
@@ -384,6 +395,13 @@ impl Workspace {
         Some(connection)
     }
 
+    /// Notes how the connection of a tab gets there, once that is known.
+    pub fn set_jump_hosts(&mut self, id: TabId, jump_hosts: Vec<Session>) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.jump_hosts = jump_hosts;
+        }
+    }
+
     /// The tab a connection belongs to, unless that attempt is over.
     pub fn owner(&self, connection: ConnectionId) -> Option<TabId> {
         let current = |tab: &&Tab| tab.connection == connection && tab.state.is_live();
@@ -442,7 +460,7 @@ mod tests {
     }
 
     fn open(workspace: &mut Workspace, name: &str) -> (TabId, ConnectionId) {
-        match workspace.open(session(name)) {
+        match workspace.open(session(name), &[]) {
             Opened::New(tab, connection) => (tab, connection),
             Opened::Existing(_) => panic!("{name} was already open"),
         }
@@ -481,7 +499,7 @@ mod tests {
         let (first, _) = open(&mut workspace, "a");
         open(&mut workspace, "b");
         workspace.show_sessions();
-        assert_eq!(workspace.open(session("a")), Opened::Existing(first));
+        assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(first));
         assert_eq!(focused(&workspace), Some(first));
         assert_eq!(workspace.tabs().len(), 2);
     }
@@ -543,16 +561,35 @@ mod tests {
         let (old, connection) = open(&mut workspace, "a");
         let mut moved = session("a");
         moved.fields.name = "renamed".into();
-        assert_eq!(workspace.open(moved.clone()), Opened::Existing(old));
+        assert_eq!(workspace.open(moved.clone(), &[]), Opened::Existing(old));
         moved.fields.host = "elsewhere.example".into();
-        let Opened::New(new, second) = workspace.open(moved.clone()) else { panic!() };
+        let Opened::New(new, second) = workspace.open(moved.clone(), &[]) else { panic!() };
         assert_ne!(new, old);
         workspace.set_state(second, TabState::Ended(None));
         workspace.set_state(connection, TabState::Open);
-        assert_eq!(workspace.open(moved.clone()), Opened::Existing(new), "that one is free");
+        assert_eq!(workspace.open(moved.clone(), &[]), Opened::Existing(new), "that one is free");
         workspace.close(new);
         workspace.set_state(connection, TabState::Failed("refused".into()));
-        assert_eq!(workspace.open(moved), Opened::Existing(old));
+        assert_eq!(workspace.open(moved, &[]), Opened::Existing(old));
+    }
+
+    #[test]
+    fn a_jump_host_that_moved_leads_elsewhere_as_well() {
+        let mut workspace = Workspace::default();
+        let (tab, connection) = open(&mut workspace, "a");
+        let gate = session("gate");
+        workspace.set_jump_hosts(tab, vec![gate.clone()]);
+        workspace.set_state(connection, TabState::Open);
+        let mut moved = gate.clone();
+        moved.fields.name = "renamed".into();
+        let finds = |workspace: &Workspace, jump_hosts: &[&Session]| {
+            workspace.place_for(&session("a"), jump_hosts).map(|tab| tab.id)
+        };
+        assert_eq!(finds(&workspace, &[&moved]), Some(tab));
+        moved.fields.host = "elsewhere.example".into();
+        for jump_hosts in [&[&moved] as &[&Session], &[&moved, &gate], &[]] {
+            assert_eq!(finds(&workspace, jump_hosts), None, "{jump_hosts:?}");
+        }
     }
 
     #[test]
@@ -564,7 +601,7 @@ mod tests {
         workspace.set_state(left_connection, TabState::Ended(None));
         let id = SessionId::from("a");
         assert_eq!(workspace.tab_for(&id).map(|tab| tab.id), Some(right));
-        assert_eq!(workspace.open(session("a")), Opened::Existing(right));
+        assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(right));
     }
 
     #[test]

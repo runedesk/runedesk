@@ -218,7 +218,7 @@ impl Client {
 
     pub fn connect(&mut self, session: &SessionId) -> Attempt {
         let profile = self.library.session(session).unwrap().clone();
-        let connection = match self.workspace.open(profile) {
+        let connection = match self.workspace.open(profile, &[]) {
             Opened::New(_, connection) => connection,
             Opened::Existing(tab) => self.workspace.split(tab).unwrap().1,
         };
@@ -276,7 +276,7 @@ impl Client {
         during: impl AsyncFnOnce(UnboundedReceiver<Progress>, UnboundedSender<Input>),
     ) {
         let profile = self.library.session(session).unwrap().clone();
-        let Opened::New(_, connection) = self.workspace.open(profile) else { panic!() };
+        let Opened::New(_, connection) = self.workspace.open(profile, &[]) else { panic!() };
         let connect = self.request_to_connect(session, connection, Terminal::shared());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {

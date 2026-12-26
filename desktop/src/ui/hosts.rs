@@ -9,7 +9,7 @@ use fastframe_ui::{Button, Dialog, Disclosure, Toggle};
 use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::librarian::Request;
-use crate::model::{SessionFields, SessionId};
+use crate::model::{Session, SessionFields, SessionId};
 use crate::platform::files::Pick;
 use crate::ssh_config::{ConfigPreview, Skipped};
 use crate::store::Library;
@@ -85,29 +85,54 @@ impl HostImport {
 /// What the file has, with a choice for each. A jump host that is saved already stays the
 /// one that others go through.
 fn hosts(sessions: Vec<(SessionId, SessionFields)>, library: &Library) -> Vec<Host> {
-    let saved_as = |fields: &SessionFields| {
-        let is_same = |saved: &SessionFields| {
-            (saved.protocol, &saved.host, saved.port, &saved.username)
-                == (fields.protocol, &fields.host, fields.port, &fields.username)
-        };
-        library.sessions.iter().find(|session| is_same(&session.fields))
-    };
+    let saved = saved_already(&sessions, library);
     let jump_hosts: HashMap<_, _> = sessions
         .iter()
         .map(|(id, fields)| {
-            let saved = saved_as(fields).map(|saved| (saved.id.clone(), &saved.fields));
+            let saved = saved.get(id).map(|saved| (saved.id.clone(), &saved.fields));
             let (new_id, fields) = saved.unwrap_or((id.clone(), fields));
             (id.clone(), (new_id, fields.name.clone()))
         })
         .collect();
     let host = |(id, mut fields): (SessionId, SessionFields)| {
-        let known = saved_as(&fields).is_some();
+        let known = saved.contains_key(&id);
         let jump_host = fields.through.take().and_then(|id| jump_hosts.get(&id).cloned());
         let (through, name) = jump_host.unzip();
         fields.through = through;
         Host { id, fields, chosen: !known, known, through: name }
     };
     sessions.into_iter().map(host).collect()
+}
+
+/// The saved session for each one that is there already. The same address behind another
+/// jump host is another computer.
+fn saved_already<'a>(
+    sessions: &[(SessionId, SessionFields)],
+    library: &'a Library,
+) -> HashMap<SessionId, &'a Session> {
+    fn place<'a>(fields: &'a SessionFields, through: Option<&'a SessionId>) -> impl PartialEq + 'a {
+        (fields.protocol, &fields.host, fields.port, &fields.username, through)
+    }
+    let mut saved = HashMap::<SessionId, &Session>::new();
+    // Each round finds the ones whose jump host was found before. Circles never are.
+    loop {
+        let find = |(id, fields): &(SessionId, SessionFields)| {
+            let through = match &fields.through {
+                Some(jump_host) => Some(&saved.get(jump_host).copied()?.id),
+                None => None,
+            };
+            let is_same = |saved: &&Session| {
+                place(&saved.fields, saved.fields.through.as_ref()) == place(fields, through)
+            };
+            Some((id.clone(), library.sessions.iter().find(is_same)?))
+        };
+        let missing = sessions.iter().filter(|(id, _)| !saved.contains_key(id));
+        let found: Vec<(SessionId, &Session)> = missing.filter_map(find).collect();
+        if found.is_empty() {
+            return saved;
+        }
+        saved.extend(found);
+    }
 }
 
 /// Nobody gets a session without its jump host, which would not connect.

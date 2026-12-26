@@ -275,7 +275,7 @@ mod tests {
             missing_credential: None,
             forwards: Vec::new(),
         };
-        match Workspace::default().open(session.clone()) {
+        match Workspace::default().open(session.clone(), &[]) {
             Opened::New(_, connection) => connect(connection, session),
             Opened::Existing(_) => unreachable!("the workspace was empty"),
         }
@@ -366,7 +366,7 @@ mod tests {
         let mut session = attempt().target.session;
         for name in ["a", "b", "c"] {
             session.id = name.into();
-            let Opened::New(_, connection) = workspace.open(session.clone()) else { panic!() };
+            let Opened::New(_, connection) = workspace.open(session.clone(), &[]) else { panic!() };
             connections.start(connect(connection, session.clone()));
         }
         let started = Instant::now();

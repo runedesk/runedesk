@@ -354,6 +354,12 @@ impl Desktop {
         self.type_text(text);
     }
 
+    /// Empties the field with this name.
+    pub fn clear(&mut self, label: &str) {
+        self.replace(label, "");
+        self.press(Key::Backspace);
+    }
+
     pub fn value(&self, label: &str) -> Option<String> {
         self.field(label).value()
     }

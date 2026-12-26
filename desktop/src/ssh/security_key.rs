@@ -155,7 +155,9 @@ impl Attempt {
     async fn touch(&mut self, sign: &Sign, challenge: Challenge, name: &str) -> Outcome<Assertion> {
         let mut pin = None;
         loop {
-            (self.report)(Progress::Asked(Question::Touch { key: name.to_owned() }));
+            let jump_host = self.jump_host().map(|jump_host| jump_host.fields.name.clone());
+            let question = Question::Touch { key: name.to_owned(), jump_host };
+            (self.report)(Progress::Asked(question));
             let signing = sign(challenge.clone(), pin.take());
             let problem = match self.person(signing).await? {
                 Ok(assertion) => {

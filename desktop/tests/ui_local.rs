@@ -64,8 +64,7 @@ fn a_terminal_on_this_computer_opens_in_a_new_tab_without_being_saved() {
     assert_eq!(desktop.connects().len(), 3);
     assert!(desktop.shows("Close Local terminal (2)"));
     desktop.click("Sessions");
-    desktop.replace("Search sessions or commands", "");
-    desktop.press(Key::Backspace);
+    desktop.clear("Search sessions or commands");
     desktop.settle();
     assert_eq!(desktop.listed(), sessions);
     assert_eq!(desktop.saved().sessions.len(), sessions.len());

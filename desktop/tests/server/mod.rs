@@ -114,6 +114,8 @@ pub struct Options {
     pub channels: usize,
     /// How long it takes to open another one beside a shell.
     pub channel_delay: Duration,
+    /// How long it is silent when somebody connects.
+    pub silent_for: Duration,
     /// How many bytes a second get to it, if the line there is slow.
     pub pace: Option<u32>,
     /// What it does with a command that someone wants to run.
@@ -167,6 +169,7 @@ impl Default for Options {
             delay: Duration::ZERO,
             channels: 10,
             channel_delay: Duration::ZERO,
+            silent_for: Duration::ZERO,
             pace: None,
             commands: Commands::Refuse,
         }
@@ -239,7 +242,7 @@ impl Server {
         config.auth_rejection_time_initial = Some(Duration::ZERO);
         config.nodelay = true;
         let config = Arc::new(config);
-        let pace = options.pace;
+        let (pace, silent_for) = (options.pace, options.silent_for);
         let (cable, state) = watch::channel(Cable::Fine);
         let disk = SharedDisk::default();
         let tunnels = SharedTunnels::default();
@@ -263,6 +266,7 @@ impl Server {
                 let counter = counter.clone();
                 tokio::spawn(async move {
                     let mut client = client;
+                    tokio::time::sleep(silent_for).await;
                     let mut server = TcpStream::connect(server_address).await.unwrap();
                     let carry = async {
                         let Some(pace) = pace else {

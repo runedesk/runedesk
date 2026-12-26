@@ -46,7 +46,7 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - The text of a file can be changed and saved, with the button or with Ctrl+S. RuneDesk writes into the file itself, so it keeps its owner, permissions and links. Line ends and a byte order mark stay the way they were.
 - A text that is longer than RuneDesk shows, or that is not in UTF-8, can only be read. Saving it would lose something.
 - RuneDesk only saves if the file still has in it what it had when it was opened. Otherwise it asks. Something else can still write to the file in the moment between that look and the saving, because SFTP cannot lock files.
-- Closing a text with changes asks first. Closing the window of RuneDesk does too, and so does a restart for a new version. If the connection is lost, the text waits until the session is connected again. RuneDesk does not keep it if the tab or RuneDesk is closed before that.
+- Closing a text with changes asks first. Closing the window of RuneDesk does too, and so does a restart for a new version. If the connection is lost, the text waits until the session is connected again. If the session leads to another server by then, saving asks first. RuneDesk does not keep the text if the tab or RuneDesk is closed before that.
 - Deleting removes a file or an empty folder, never the content of a folder.
 - A download goes into a temporary file next to the chosen one and takes its place when it is complete. If it replaces a file, only those who could use that file can use the new one. An upload of a new file works the same way, under a name that ends in `.part`.
 - An upload never replaces a file unasked. The question waits in the row of that upload and never takes the keyboard, because the server decides when it comes.
@@ -91,21 +91,23 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - RuneDesk signs in at the jump host first. Then it asks it for a connection to the next server and signs in there, through that connection. So a jump host sees no password and no text of what is behind it. It is the same as `ssh -J`, and the jump host has to allow TCP forwarding.
 - The jump host looks up the name of the server and connects to it. So the address in a session is the one that the jump host knows it by.
 - Each server on the way has its own fingerprint, its own login and its own saved password, as in a session of its own. A question says which server it is about. Each of them also has the whole time to answer.
-- Nothing ever goes around a jump host. If it is gone, is no SSH session or misses something, the session says so and does not connect. The form offers no jump host that would lead back to the same session.
+- RuneDesk never connects around a jump host. If it is gone, is no SSH session or misses something, the session says so and does not connect. The form offers no jump host that would lead back to the same session. There is one gap, for a desktop that sends people on to another computer. It is described with the remote desktops below.
 - A session that others connect through cannot be deleted. RuneDesk names the others.
 - Trusted fingerprints belong to an address, as in OpenSSH. Two servers behind different jump hosts can have the same private address. Then the second one looks like a server whose key has changed. A name of its own for each of them helps.
-- When a jump host is gone, everything behind it ends too, and the reason names the jump host. A tab that closes says goodbye to the last server first.
+- When a jump host is gone, everything behind it ends too, and the reason names the jump host. If a line just goes silent, RuneDesk cannot always tell which of the servers stopped answering, and may name the last one. A tab that closes says goodbye to the last server first.
+- A tab belongs to the way it took. If the jump host of a session leads somewhere else after an edit, the session opens in a new tab, and an old tab that connects again starts with fresh files.
 - Each tab has a connection to the jump host of its own.
 - The client for remote desktops can only connect to an address. So while such a session is open, RuneDesk listens on a random port of `127.0.0.1` that leads to the desktop behind the jump host, as `ssh -L` does. Other programs on this computer could connect to that port too, and would have to sign in at the desktop. The certificate still has to be the one for the real address.
 - **Test** in the form and **Open in** another program are not there for such a session, because both would connect directly.
-- `ProxyJump` in an SSH config comes along with an import, if it names one server. Several of them in one line, and `ProxyCommand`, are listed as not imported.
+- `ProxyJump` in an SSH config comes along with an import, if it names one server. Several of them in one line, and `ProxyCommand`, are listed as not imported. As in OpenSSH, the first of these lines counts, also if RuneDesk cannot use it.
+- A host in an SSH config is one that is saved already only if its jump hosts are the same too.
 
 ## Remote desktop
 
 - RuneDesk speaks the protocol itself, with IronRDP and on both systems. No password is ever an argument for another program.
 - The connection is always encrypted with TLS. Network level authentication is used wherever the server offers it. A server that only knows the old encryption of RDP itself is refused.
 - A certificate that this computer does not trust by itself needs a person, who compares its SHA-256 fingerprint. The answer counts once or from now on, for that address. The password is only sent after that. Another certificate than the trusted one is a warning.
-- Farms and connection brokers send people on to another computer. RuneDesk does not follow, because nobody has said that they trust that computer. The session ends with its name, so that it can get a session of its own.
+- Farms and connection brokers send people on to another computer. RuneDesk does not follow, because nobody has said that they trust that computer. The session ends with its name, so that it can get a session of its own. IronRDP starts to connect there by itself and has no setting against that. RuneDesk only hears of it then and stops it at once. So the other computer can see that somebody here tried to connect, and that attempt does not go through a jump host.
 - **Ignore certificate warnings** from RuneDesk 0.1 is kept in the library and does nothing.
 - A password is asked for before the connection starts, and again if the server refuses it. A new one is saved only after the server has let someone in with it. It is not saved when someone had to type on the desktop before that, because the password may have been wrong.
 - `CORP\ana` is the account `ana` of `CORP`, unless the session has a domain of its own.

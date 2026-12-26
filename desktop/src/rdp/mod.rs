@@ -137,16 +137,20 @@ async fn show(attempt: &mut Attempt, relay: Option<&Relay<'_>>, keyboard: u32) -
     let end = stay(attempt, &mut engine, password, layout).await;
     // Nobody should take the last picture for a desktop that still answers.
     attempt.connect.screen.lock().clear();
-    match end {
-        End::Over(reason) => {
-            let reason = reason.map(|reason| relay.and_then(Relay::problem).unwrap_or(reason));
-            Ok(Over { reason, engine })
-        }
+    let reason = match end {
         End::Closed => {
             let _ = timeout(GOODBYE, engine.finished()).await;
-            Err(Stop::Closed)
+            return Err(Stop::Closed);
         }
-    }
+        End::Unreachable(reason) => Some(why_not(relay, reason)),
+        End::Over(reason) => reason,
+    };
+    Ok(Over { reason, engine })
+}
+
+/// Why the client could not connect. It does not hear what the jump host said.
+fn why_not(relay: Option<&Relay<'_>>, reason: String) -> String {
+    relay.and_then(Relay::problem).unwrap_or(reason)
 }
 
 /// A session with a picture on the screen.
@@ -161,6 +165,8 @@ struct Desktop {
 enum End {
     /// The tab closed first.
     Closed,
+    /// The client had to connect again and could not.
+    Unreachable(String),
     /// With the reason, if nobody wanted it.
     Over(Option<String>),
 }
@@ -216,9 +222,6 @@ async fn reach(
             }
             Err(failure) => failure,
         };
-        if let Some(problem) = relay.and_then(Relay::problem) {
-            return Err(Stop::Failed(problem));
-        }
         // The next one starts when this one has let go of the server.
         attempt.server(timeout(GOODBYE, engine.finished())).await?.ok();
         match (gate.held(), failure) {
@@ -234,7 +237,7 @@ async fn reach(
             // messages while it starts a session.
             (None, Failure::Garbled(_)) if !was_garbled => was_garbled = true,
             (None, Failure::Garbled(reason) | Failure::Other(reason)) => {
-                return Err(Stop::Failed(reason));
+                return Err(Stop::Failed(why_not(relay, reason)));
             }
         }
     }
@@ -420,7 +423,7 @@ async fn stay(
                     }
                     // It connects again to change the size, if it has to.
                     News::Failed(Failure::Garbled(reason) | Failure::Other(reason)) => {
-                        return End::Over(Some(reason));
+                        return End::Unreachable(reason);
                     }
                     News::Failed(Failure::Password(_)) => return End::Over(Some(LOST.to_owned())),
                     News::Over(reason) => return End::Over(reason),

@@ -1,6 +1,6 @@
 //! A read-only preview of the hosts in an OpenSSH client configuration.
 //!
-//! Only plain `Host` aliases and the five settings RuneDesk can use are read.
+//! Only plain `Host` aliases and the settings RuneDesk can use are read.
 //! Nothing is executed, and anything skipped is reported instead of guessed.
 
 use std::collections::HashMap;
@@ -48,7 +48,8 @@ struct Settings {
     port: Option<u16>,
     username: Option<String>,
     key_path: Option<String>,
-    /// `Some(None)` is `ProxyJump none`. No later line can add a jump host then.
+    /// `Some(None)` if the first line about it names none that RuneDesk can use. As in
+    /// OpenSSH, no later line can add one then.
     jump_host: Option<Option<JumpHost>>,
 }
 
@@ -91,7 +92,9 @@ impl ConfigPreview {
                     in_host = false;
                     preview.skip(line, "Match blocks are not evaluated".to_owned());
                 }
-                "hostname" | "port" | "user" | "identityfile" | "proxyjump" if in_host => {
+                "hostname" | "port" | "user" | "identityfile" | "proxyjump" | "proxycommand"
+                    if in_host =>
+                {
                     let Some(value) = arguments.into_iter().next() else {
                         preview.skip(line, format!("{keyword} has no value"));
                         continue;
@@ -169,7 +172,7 @@ impl Found {
 impl JumpHost {
     /// `None` is no jump host.
     fn parse(text: &str) -> Result<Option<Self>, String> {
-        if text.eq_ignore_ascii_case("none") {
+        if is_none(text) {
             return Ok(None);
         }
         if text.contains(',') {
@@ -223,7 +226,18 @@ impl Settings {
                 return Err(format!("IdentityFile token in {value}"));
             }
             "identityfile" => _ = self.key_path.get_or_insert_with(|| expand_home(value, home)),
-            "proxyjump" => _ = self.jump_host.get_or_insert(JumpHost::parse(value)?),
+            // These two are about the same thing, so the first of them counts.
+            "proxyjump" | "proxycommand" if self.jump_host.is_some() => {}
+            "proxyjump" => {
+                self.jump_host = Some(None);
+                self.jump_host = Some(JumpHost::parse(value)?);
+            }
+            "proxycommand" => {
+                self.jump_host = Some(None);
+                if !is_none(value) {
+                    return Err("proxycommand is not imported".to_owned());
+                }
+            }
             _ => match parse_port(value) {
                 Some(port) => _ = self.port.get_or_insert(port),
                 None => return Err(format!("port {value} is not from 1 to 65535")),
@@ -231,6 +245,11 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// How the settings about a way through something else say that there is none.
+fn is_none(value: &str) -> bool {
+    value.eq_ignore_ascii_case("none")
 }
 
 /// Splits `Keyword value`, `Keyword=value` and quoted values, dropping comments.
@@ -396,17 +415,22 @@ mod tests {
 
     /// Whether a line counts is what `ssh -G` of OpenSSH 10.3 says.
     #[test]
-    fn the_first_jump_host_counts_also_if_it_is_none() {
-        let preview = parse(
-            "Host bastion\nHost a\n ProxyJump bastion\n ProxyJump other\n\
-             Host b\n ProxyJump NONE\n ProxyJump bastion\n\
-             Host c\n Port 2200\nHost c\n ProxyJump bastion\n",
-        );
-        assert_eq!(preview.skipped, []);
-        let through: Vec<_> =
-            preview.hosts.iter().map(|it| (it.alias.as_str(), it.through.as_deref())).collect();
-        let bastion = Some("bastion");
-        assert_eq!(through, [("bastion", None), ("a", bastion), ("b", None), ("c", bastion)]);
+    fn the_first_line_about_a_jump_host_counts() {
+        for (settings, through, skipped) in [
+            (" ProxyJump gate\n ProxyJump other\n", Some("gate"), None),
+            (" ProxyJump gate\n ProxyJump one,two\n", Some("gate"), None),
+            (" ProxyJump gate\n ProxyCommand nc x 1\n", Some("gate"), None),
+            (" Port 2200\nHost a\n ProxyJump gate\n", Some("gate"), None),
+            (" ProxyJump NONE\n ProxyJump gate\n", None, None),
+            (" ProxyCommand none\n ProxyJump gate\n", None, None),
+            (" ProxyCommand nc x 1\nHost a\n ProxyJump gate\n", None, Some(2)),
+            (" ProxyJump one,two\n ProxyJump gate\n", None, Some(2)),
+        ] {
+            let preview = parse(&format!("Host a\n{settings}"));
+            assert_eq!(preview.hosts[0].through.as_deref(), through, "{settings}");
+            let lines: Vec<_> = preview.skipped.iter().map(|skipped| skipped.line).collect();
+            assert_eq!(lines, Vec::from_iter(skipped), "{settings}");
+        }
     }
 
     #[test]

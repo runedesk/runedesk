@@ -498,6 +498,18 @@ fn jump_hosts_in_an_ssh_config_come_along() {
     desktop.click("Import 1 host");
     let library = desktop.wait_until_saved("the new one", |library| library.sessions.len() == 3);
     assert_eq!(named(&library, "later").fields.through, Some(gate.id));
+
+    // Behind another jump host, the same address is another computer.
+    let config = "Host inner\n  HostName build.internal\n  User dev\n  ProxyJump west\n\
+                  Host west\n  HostName west.example\n  User ops\n\
+                  Host deep\n  User dev\n  ProxyJump inner\n";
+    desktop.wait_until("the hosts are listed", |window| listed(window).len() == 3);
+    preview(&mut desktop, config, "Import 3 hosts");
+    desktop.click("Import 3 hosts");
+    let library = desktop.wait_until_saved("the others", |library| library.sessions.len() == 6);
+    let inner = named(&library, "inner");
+    assert_eq!(inner.fields.through, Some(named(&library, "west").id));
+    assert_eq!(named(&library, "deep").fields.through, Some(inner.id), "and not build");
 }
 
 /// Shows the form of a listed session.
@@ -572,6 +584,23 @@ fn a_session_does_not_start_while_its_jump_host_needs_something() {
     desktop.type_text("build");
     desktop.press(Key::Enter);
     assert!(desktop.connects().is_empty());
+    assert!(desktop.shows("Its jump host gate needs details: Enter a username."));
+}
+
+#[test]
+fn connecting_again_says_that_the_jump_host_misses_something() {
+    let gate = SessionFields { username: None, ..synthetic("gate") };
+    let mut desktop = Desktop::new(sessions(vec![gate, synthetic("build")]));
+    let connect = desktop.open("build");
+    desktop.report(&connect, Progress::Ended(None));
+    desktop.click("Edit session");
+    desktop.click("Connect through");
+    desktop.click("gate");
+    desktop.press_with(CTRL, Key::S);
+    desktop.wait_until("the list is back", |window| !listed(window).is_empty());
+    desktop.press_with(CTRL, Key::Tab);
+    desktop.click("Connect again");
+    assert_eq!(desktop.connects().len(), 1, "only the one from before");
     assert!(desktop.shows("Its jump host gate needs details: Enter a username."));
 }
 

@@ -510,6 +510,13 @@ fn a_question_says_when_it_is_about_a_jump_host() {
     desktop.report(&connect, Progress::Asked(Question::Secret(own)));
     assert!(desktop.shows("Password for deploy@web-a.example"));
     assert!(!desktop.shows("is a jump host on the way"));
+
+    // One security key can be for both, and then the same question comes twice.
+    let jump_host = Some(gate.fields.name.clone());
+    let touch = Question::Touch { key: "id_sk".to_owned(), jump_host };
+    desktop.report(&connect, Progress::Asked(touch));
+    assert!(desktop.shows("Touch your security key"));
+    assert!(desktop.shows("web-b is a jump host on the way to web-a."));
 }
 
 #[test]
@@ -518,7 +525,7 @@ fn a_security_key_is_touched_or_given_up() {
     desktop.type_text("web-a");
     desktop.press(Key::Enter);
     let connect = desktop.connects().pop().unwrap();
-    let touch = || Question::Touch { key: "id_ed25519_sk".to_owned() };
+    let touch = || Question::Touch { key: "id_ed25519_sk".to_owned(), jump_host: None };
     let pin = |problem: Option<&str>| {
         let kind = SecretKind::Pin { key: "id_ed25519_sk".to_owned() };
         let problem = problem.map(str::to_owned);
@@ -1861,7 +1868,7 @@ fn scenes() -> Vec<Scene> {
             ask(desktop, Question::Secret(request));
         }),
         ("touch", shared, |desktop| {
-            ask(desktop, Question::Touch { key: "id_ed25519_sk".to_owned() });
+            ask(desktop, Question::Touch { key: "id_ed25519_sk".to_owned(), jump_host: None });
         }),
         ("failed", shared, |desktop| {
             desktop.type_text("web-a");

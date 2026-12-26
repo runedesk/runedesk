@@ -260,7 +260,7 @@ fn with_device_key(algorithm: Algorithm, verify: bool) -> (Server, Client, Sessi
 }
 
 fn asks_for_a_touch(client: &Client, attempt: &mut Attempt) {
-    let touch = Question::Touch { key: "id_sk".to_owned() };
+    let touch = Question::Touch { key: "id_sk".to_owned(), jump_host: None };
     assert_eq!(client.next(attempt), Progress::Asked(touch));
 }
 
@@ -941,7 +941,7 @@ fn output_that_piled_up_does_not_come_all_at_once() {
         });
     client.connections = Connections::new(client.runtime.handle().clone(), connector);
     let profile = client.library.session(&session).unwrap().clone();
-    let Opened::New(_, connection) = client.workspace.open(profile) else { panic!() };
+    let Opened::New(_, connection) = client.workspace.open(profile, &[]) else { panic!() };
     let mut attempt = client.start(&session, connection, terminal);
     client.opened(&mut attempt);
     client.type_text(&attempt, "flood\r");

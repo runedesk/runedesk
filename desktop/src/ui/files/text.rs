@@ -21,6 +21,8 @@ pub struct TextForm {
     saved: Contents,
     text: String,
     style: Style,
+    /// Whether the file may be on another server than the one that is connected now.
+    is_from_elsewhere: bool,
     /// Why nobody can change it here.
     read_only: Option<&'static str>,
     is_changed: bool,
@@ -40,6 +42,8 @@ enum Question {
     Discard,
     /// The file is not what it was when it was opened.
     Replace,
+    /// Whether it belongs on this server at all.
+    SaveHere,
 }
 
 /// What the text of a file does not show, but has to keep.
@@ -94,6 +98,7 @@ impl TextForm {
             saved: contents,
             text,
             style,
+            is_from_elsewhere: false,
             read_only,
             is_changed: false,
             was_saved: false,
@@ -130,6 +135,7 @@ impl TextForm {
         if let Some((_, contents)) = self.sent.take() {
             self.saved = contents;
             self.was_saved = true;
+            self.is_from_elsewhere = false;
             self.compare();
         }
     }
@@ -147,6 +153,13 @@ impl TextForm {
     /// Nobody knows any more what became of what was sent.
     pub fn disconnected(&mut self) {
         self.sent = None;
+    }
+
+    /// The session leads to another server now, or signs in there as somebody else.
+    pub fn moved(&mut self) {
+        self.is_from_elsewhere = true;
+        // An open question was about the file over there.
+        self.question = None;
     }
 
     fn compare(&mut self) {
@@ -180,6 +193,15 @@ impl TextForm {
                 )
                 .ok_text("Save anyway")
                 .cancel_text("Keep editing"),
+            Question::SaveHere => AlertDialog::new("save-text-here")
+                .title(format!("Save {name} on this server?"))
+                .description(
+                    "The session has changed since you opened the file, so it may be from \
+                     another server. If you save, the file in the same place here has your text \
+                     and nothing else.",
+                )
+                .ok_text("Save here")
+                .cancel_text("Keep editing"),
         };
         widgets::ignore_stray_enter(ctx);
         let mut open = true;
@@ -190,7 +212,9 @@ impl TextForm {
         }
         match (answer, question) {
             (Some(AlertDialogAction::Ok), Question::Discard) => Wish::Close,
-            (Some(AlertDialogAction::Ok), Question::Replace) => self.save(None),
+            (Some(AlertDialogAction::Ok), Question::Replace | Question::SaveHere) => {
+                self.save(None)
+            }
             _ => Wish::Stay,
         }
     }
@@ -230,6 +254,10 @@ impl TextForm {
             }
             self.field(ui, height);
         });
+        if save && self.is_from_elsewhere {
+            self.question = Some(Question::SaveHere);
+            return Wish::Stay;
+        }
         if save {
             return self.save(Some(self.saved.clone()));
         }

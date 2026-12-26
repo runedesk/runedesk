@@ -65,11 +65,6 @@ fn folder_of(desktop: &Desktop, session: &str) -> Option<String> {
     saved(desktop).into_iter().find(|(name, _)| name == session).unwrap().1
 }
 
-fn clear_search(desktop: &mut Desktop) {
-    desktop.replace("Search sessions or commands", "");
-    desktop.press(Key::Backspace);
-}
-
 fn wait_for_rows(desktop: &mut Desktop, wanted: &[&str]) {
     let is_like = |(row, wanted): (&String, &&str)| row.starts_with(wanted);
     for _ in 0..50 {
@@ -406,7 +401,7 @@ fn a_name_is_checked_and_can_change() {
     assert!(desktop.shows("There is already a folder with this name."));
     desktop.press(Key::Escape);
 
-    clear_search(&mut desktop);
+    desktop.clear("Search sessions or commands");
     desktop.row("Servers").click_secondary();
     desktop.window.run_ok();
     desktop.click("Rename…");
@@ -495,7 +490,7 @@ fn a_search_looks_into_every_folder() {
     drag(&mut desktop, "build", below);
     desktop.settle();
     assert_eq!(saved(&desktop), before);
-    clear_search(&mut desktop);
+    desktop.clear("Search sessions or commands");
     desktop.click("Filters");
     desktop.click("Folder");
     desktop.click("Servers");

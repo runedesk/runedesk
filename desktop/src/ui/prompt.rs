@@ -81,8 +81,8 @@ impl Prompt {
         let canceled =
             keyboard && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         let answer = match question {
-            Question::Touch { key } => {
-                if touch(ui, key) || canceled {
+            Question::Touch { key, jump_host } => {
+                if touch(ui, key, jump_host.as_deref(), tab) || canceled {
                     scene.actions.push(Action::StopConnecting(tab.connection));
                 }
                 return;
@@ -297,8 +297,11 @@ impl Prompt {
 }
 
 /// Waits for the device. Returns whether someone gave up.
-fn touch(ui: &mut Ui, key: &str) -> bool {
+fn touch(ui: &mut Ui, key: &str, jump_host: Option<&str>, tab: &Tab) -> bool {
     widgets::heading(ui, "Touch your security key");
+    if let Some(jump_host) = jump_host {
+        on_the_way(ui, jump_host, tab);
+    }
     widgets::note(ui, format!("{key} is on a security key. {}", waiting_hint()));
     ui.add_space(4.0);
     ui.add(Button::new("Cancel")).clicked()

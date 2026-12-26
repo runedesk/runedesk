@@ -21,7 +21,7 @@ use super::keys::{self, Command, Place};
 use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::files::{Answer, FileName, Listing, Order, RemotePath, Ticket, Work};
-use crate::model::{CredentialId, SessionId};
+use crate::model::{CredentialId, Session, SessionFields};
 use crate::runtime::Input as Message;
 use crate::terminal::{BASH_REPORT, Place as Whereabouts, SharedTerminal};
 use crate::workspace::{ConnectionId, Tab, TabId, TabState};
@@ -50,8 +50,8 @@ pub enum Remote {
 pub struct Browser {
     /// The attempt that every ticket below belongs to.
     connection: Option<ConnectionId>,
-    /// Where that one led.
-    server: Option<Server>,
+    /// Where that one led, and through which servers.
+    route: Option<Vec<Server>>,
     tickets: u64,
     listing: Option<Listing>,
     /// Where to go the next time this can be seen and is connected.
@@ -90,27 +90,29 @@ pub struct Browser {
     menu_is_open: bool,
 }
 
-/// What a session has to have in common with the last one, or its files are
-/// others.
-#[derive(Clone, PartialEq, Eq)]
+/// What a session and its jump hosts have to have in common with the last time, or
+/// the files are others.
+#[derive(PartialEq, Eq)]
 struct Server {
     host: String,
     port: u16,
     username: Option<String>,
     credential: Option<CredentialId>,
-    jump_host: Option<SessionId>,
 }
 
 impl Server {
-    fn of(tab: &Tab) -> Self {
-        let fields = &tab.session.fields;
+    fn of(session: &Session) -> Self {
+        let SessionFields { host, port, username, credential_id, .. } = &session.fields;
         Self {
-            host: fields.host.clone(),
-            port: fields.port,
-            username: fields.username.clone(),
-            credential: fields.credential_id.clone(),
-            jump_host: fields.through.clone(),
+            host: host.clone(),
+            port: *port,
+            username: username.clone(),
+            credential: credential_id.clone(),
         }
+    }
+
+    fn route(tab: &Tab) -> Vec<Self> {
+        tab.jump_hosts.iter().chain([&tab.session]).map(Self::of).collect()
     }
 }
 
@@ -164,10 +166,14 @@ impl Browser {
     /// also while this is out of sight.
     pub fn keep_up(&mut self, ctx: &Context, tab: &Tab) {
         let is_new = tab.state == TabState::Open && self.connection.is_none();
-        if is_new && self.server.as_ref().is_some_and(|before| *before != Server::of(tab)) {
+        if is_new && self.route.as_ref().is_some_and(|before| *before != Server::route(tab)) {
             // None of these files may be taken for one over there.
             let (show_hidden, follow) = (self.list.show_hidden, self.follow);
-            *self = Self { follow, ..Self::default() };
+            let mut dialog = self.dialog.take();
+            if let Some(Dialog::Text(text)) = &mut dialog {
+                text.moved();
+            }
+            *self = Self { follow, dialog, ..Self::default() };
             self.list.show_hidden = show_hidden;
         }
         let is_over = tab.state != TabState::Open || self.connection != Some(tab.connection);
@@ -342,7 +348,7 @@ impl Browser {
     /// Goes where someone wants to go, or to the start.
     fn set_out(&mut self, scene: &mut Scene, tab: &Tab) {
         if self.connection.replace(tab.connection) != Some(tab.connection) {
-            self.server = Some(Server::of(tab));
+            self.route = Some(Server::route(tab));
         }
         let is_new = self.listing.is_none() && self.visit.is_none() && self.problem.is_none();
         let next = self.next.take().or_else(|| is_new.then_some(Work::List(None)));

@@ -14,8 +14,10 @@ use runedesk::files::{
     Answer, Contents, Entry, FileName, Kind, Listing, Order, Preview, RemotePath, Ticket, Transfer,
     Work,
 };
+use runedesk::model::{Protocol, SessionDraft, SessionFields};
 use runedesk::platform::files::Local;
 use runedesk::runtime::{Connect, Input, Progress};
+use runedesk::store::Store;
 use runedesk::terminal::Lookup;
 use server::{PASSWORD, Server, USER};
 
@@ -1010,6 +1012,68 @@ fn a_text_with_changes_outlives_its_connection() {
     assert_eq!(work, save("zero one\n", Some("one\n")));
     again.answer(&mut desktop, ticket, Answer::Done);
     assert!(desktop.shows("Saved"));
+}
+
+#[test]
+fn a_text_from_another_server_is_only_saved_after_a_question() {
+    let prepare = |store: &mut Store| {
+        let mut create = |name: &str, protocol, through| {
+            let mut draft = SessionDraft::new();
+            draft.set_protocol(protocol);
+            let (name, host) = (name.to_owned(), format!("{name}.example"));
+            let username = Some(USER.to_owned());
+            let fields = SessionFields { name, host, username, through, ..draft.fields };
+            store.create_session(fields, 0).unwrap()
+        };
+        let gate = create("gate", Protocol::Ssh, None);
+        create("nas", Protocol::Sftp, Some(gate));
+    };
+    let options = Options { fixture: None, prepare: Box::new(prepare), ..Options::default() };
+    let (mut desktop, remote) = nas(options);
+    open_notes(&mut desktop, &remote, b"one\n", false);
+    desktop.type_text("zero ");
+    desktop.press_with(CTRL, Key::S);
+    let (ticket, _) = remote.order(&desktop);
+    remote.answer(&mut desktop, ticket, Answer::Changed);
+    assert!(desktop.shows("Save anyway"));
+    desktop.report(&remote.connect, Progress::Ended(None));
+
+    // The address of the server is the same, but in another network.
+    desktop.click("Sessions");
+    desktop.clear("Search sessions or commands");
+    desktop.row("gate").click();
+    desktop.window.run_ok();
+    desktop.focus_list();
+    desktop.press(Key::E);
+    desktop.replace("Host", "elsewhere.example");
+    desktop.press_with(CTRL, Key::S);
+    desktop.wait_until_saved("the other gate", |library| {
+        library.sessions.iter().any(|session| session.fields.host == "elsewhere.example")
+    });
+    desktop.press_with(CTRL, Key::Tab);
+    let again = connect_again(&mut desktop);
+    let (ticket, work) = again.order(&desktop);
+    assert_eq!(work, Work::List(None), "nobody has been there yet");
+    again.answer(&mut desktop, ticket, Answer::Listed(listing("/root", &[])));
+    assert!(!desktop.shows("Save anyway"), "that was about the other server");
+    assert_eq!(notes(&desktop), "zero one\n", "nothing is lost");
+
+    desktop.press_with(CTRL, Key::S);
+    assert!(desktop.shows("Save notes.txt on this server?"));
+    desktop.click("Keep editing");
+    assert_eq!(again.orders(&desktop), []);
+    desktop.press_with(CTRL, Key::S);
+    desktop.click("Save here");
+    let (ticket, work) = again.order(&desktop);
+    assert_eq!(work, save("zero one\n", None));
+    again.answer(&mut desktop, ticket, Answer::Done);
+    again.arrive(&mut desktop, "/root", &[]);
+
+    // From now on it is a text like any other.
+    desktop.type_text("less than ");
+    desktop.press_with(CTRL, Key::S);
+    let (_, work) = again.order(&desktop);
+    assert!(matches!(work, Work::Save { before: Some(_), .. }), "{work:?}");
 }
 
 #[test]

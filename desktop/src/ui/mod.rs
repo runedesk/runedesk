@@ -548,7 +548,9 @@ impl Core {
     fn connect(&mut self, ctx: &Context, id: &SessionId) {
         let Shelf::Open(library) = &self.shelf else { return };
         let Some(session) = library.session(id).cloned() else { return };
-        let tab = self.workspace.place_for(&session);
+        // If there is no way there, that is a problem below.
+        let jump_hosts = library.route(&session).unwrap_or_default();
+        let tab = self.workspace.place_for(&session, &jump_hosts);
         if !tab.is_some_and(|tab| tab.state.is_live())
             && let Some(problem) = library.problem(&session)
         {
@@ -556,7 +558,7 @@ impl Core {
             Notifications::push(ctx, Notification::warning(message));
             return;
         }
-        match self.workspace.open(session) {
+        match self.workspace.open(session, &jump_hosts) {
             Opened::New(tab, _) => self.start(tab),
             Opened::Existing(tab) => self.retry(tab),
         }
@@ -572,8 +574,9 @@ impl Core {
         let screen = Screen::after(self.desktops.get(&id));
         self.desktops.insert(id, screen.clone());
         let home = &self.services.home;
-        let route = Target::route(&session, library, home);
-        let found = route.and_then(|route| Ok((Target::of(&session, library, home)?, route)));
+        // The session comes first, because it says which jump host has a problem.
+        let target = Target::of(&session, library, home);
+        let found = target.and_then(|it| Ok((it, Target::route(&session, library, home)?)));
         let (target, jump_hosts) = match found {
             Ok(found) => found,
             Err(reason) => {
@@ -581,6 +584,8 @@ impl Core {
                 return;
             }
         };
+        let way = jump_hosts.iter().map(|jump_host| jump_host.session.clone()).collect();
+        self.workspace.set_jump_hosts(id, way);
         self.services.connections.start(Connect {
             connection,
             target,

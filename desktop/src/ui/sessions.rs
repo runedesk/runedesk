@@ -691,7 +691,8 @@ impl Sessions {
         let fields = &session.fields;
         let (favorite, target) = (fields.favorite, fields.target());
         // Only a tab that leads to where the session points now.
-        let tab = scene.workspace.place_for(session);
+        let jump_hosts = scene.library.route(session).unwrap_or_default();
+        let tab = scene.workspace.place_for(session, &jump_hosts);
         let live = tab.is_some_and(|tab| tab.state.is_live());
         menu.show_context(list, |menu| {
             let open = if live { "Go to session" } else { widgets::open_label(fields.protocol) };

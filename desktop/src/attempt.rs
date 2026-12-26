@@ -85,7 +85,7 @@ impl Attempt {
     }
 
     /// The same, unless it is the target.
-    fn jump_host(&self) -> Option<&Session> {
+    pub fn jump_host(&self) -> Option<&Session> {
         self.at.map(|_| &self.current().session)
     }
 

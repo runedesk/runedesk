@@ -297,7 +297,7 @@ fn the_mouse_can_be_half_transparent() {
 #[test]
 fn a_desktop_starts_as_large_as_its_pane_and_follows_it() {
     let (server, mut client, session) = ready(Options::default());
-    let connection = client.workspace.open(client.library.session(&session).unwrap().clone());
+    let connection = client.workspace.open(client.library.session(&session).unwrap().clone(), &[]);
     let Opened::New(_, connection) = connection else { panic!() };
     let connect = client.request_to_connect(&session, connection, Terminal::shared());
     let screen = connect.screen.clone();
