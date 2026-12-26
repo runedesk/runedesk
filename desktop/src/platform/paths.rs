@@ -79,10 +79,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 pub fn home() -> Option<PathBuf> {
-    std::env::home_dir().filter(|home| home.is_absolute())
+    let home = std::env::home_dir().filter(|home| home.is_absolute())?;
+    // Programs cannot put anything of their own next to this folder.
+    Some(if cfg!(target_os = "ios") { home.join("Library") } else { home })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn absolute(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from).filter(|path| path.is_absolute())
 }
@@ -107,17 +109,22 @@ fn data_home() -> Option<PathBuf> {
     Some(home()?.join("Library/Application Support"))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "ios")]
+fn data_home() -> Option<PathBuf> {
+    Some(home()?.join("Application Support"))
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn config_home() -> Option<PathBuf> {
     data_home()
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
 fn data_home() -> Option<PathBuf> {
     absolute("XDG_DATA_HOME").or_else(|| Some(home()?.join(".local/share")))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
 fn config_home() -> Option<PathBuf> {
     absolute("XDG_CONFIG_HOME").or_else(|| Some(home()?.join(".config")))
 }

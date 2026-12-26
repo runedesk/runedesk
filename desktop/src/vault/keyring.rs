@@ -9,8 +9,11 @@ use zeroize::Zeroize;
 use crate::store::SecretRef;
 use crate::vault::{Secret, SecretError, SecretStore};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[path = "keychain.rs"]
+mod system;
+#[cfg(target_os = "android")]
+#[path = "keystore.rs"]
 mod system;
 #[cfg(target_os = "linux")]
 #[path = "secret_service.rs"]

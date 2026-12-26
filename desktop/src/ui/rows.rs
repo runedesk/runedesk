@@ -13,6 +13,8 @@ use crate::workspace::TabState;
 const GAP: f32 = 12.0;
 const MENU: f32 = 32.0;
 const STATUS: f32 = 110.0;
+/// Below this, the target goes under the name.
+const NARROW: f32 = 480.0;
 /// How far a session starts behind its folder.
 const INDENT: f32 = 22.0;
 
@@ -28,7 +30,7 @@ pub struct Columns {
 
 impl Columns {
     /// The status is the first to give way, so the target can use its place. Only the
-    /// start of the row moves with `indent`.
+    /// start of the row moves with `indent`. A row on a phone has two lines instead.
     fn new(row: Rect, indent: f32, with_status: bool) -> Self {
         let part = |left: f32, right: f32| {
             Rect::from_min_max(pos2(left, row.top()), pos2(right.max(left), row.bottom()))
@@ -37,6 +39,20 @@ impl Columns {
         let star = part(start - 28.0 + indent, start + indent);
         let menu = part(row.right() - MENU - 4.0, row.right() - 4.0);
         let end = menu.left() - GAP;
+        if row.width() < NARROW {
+            let (upper, lower) = row.shrink2(vec2(0.0, 3.0)).split_top_bottom_at_fraction(0.5);
+            let across = |half: Rect, left: f32, right: f32| {
+                Rect::from_x_y_ranges(left..=right.max(left), half.y_range())
+            };
+            let left = star.right() + 4.0;
+            let protocol = end - PROTOCOL_TAG;
+            let status = with_status.then(|| across(lower, end - STATUS, end));
+            let target_end = status.map_or(end, |status| status.left() - GAP);
+            let name = across(upper, left, protocol - GAP);
+            let protocol = across(upper, protocol, end);
+            let target = across(lower, left, target_end);
+            return Self { star, name, protocol, target, status, menu };
+        }
         let status = part(end - STATUS, end);
         // The same with and without a status, so rows line up.
         let reserved = if row.width() >= 520.0 { STATUS + GAP } else { 0.0 };
@@ -92,7 +108,8 @@ pub fn paint_folder(ui: &mut Ui, row: Rect, folder: &Folder, sessions: usize) ->
     let theme = tokens(ui.ctx());
     let columns = Columns::new(row, 0.0, false);
     let arrow = if folder.is_open { Icon::ChevronDown } else { Icon::ChevronRight };
-    let mut name = columns.name;
+    let mut name =
+        Rect::from_x_y_ranges(columns.name.left()..=columns.menu.left() - GAP, row.y_range());
     let icons =
         [(arrow, columns.star.center()), (Icon::Folder, name.left_center() + vec2(8.0, 0.0))];
     for (icon, center) in icons {

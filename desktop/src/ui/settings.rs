@@ -8,6 +8,7 @@ use fastframe_ui::{AlertDialog, AlertDialogAction, Button, Kbd, Link, Toggle};
 use super::fonts::Fonts;
 use super::keys::{self, Place};
 use super::logins::Logins;
+use super::phone;
 use super::widgets::{self, select};
 use super::{Action, Scene};
 use crate::identity;
@@ -149,11 +150,18 @@ impl SettingsPage {
             version.scroll_to_me(Some(Align::Min));
         }
         scene.updating.show(ui, &mut scene.actions);
+        let what_happens = if scene.is_phone {
+            "It says when there is a new version, and how to install it."
+        } else {
+            "It downloads a new version by itself and then asks for a restart."
+        };
         widgets::explained(
             ui,
             Toggle::new(&mut settings.look_for_updates, "Keep RuneDesk up to date"),
-            "RuneDesk asks GitHub once a day, which sees your IP address and the version of \
-             RuneDesk. It downloads a new version by itself and then asks for a restart.",
+            &format!(
+                "RuneDesk asks GitHub once a day, which sees your IP address and the version of \
+                 RuneDesk. {what_happens}"
+            ),
         );
         let place = format!(
             "Your sessions and secrets are stored on this computer and nowhere else. The sessions \
@@ -225,7 +233,10 @@ fn terminal(ui: &mut Ui, settings: &mut Settings, fonts: &Fonts) {
     }
     let sizes = sizes.into_iter().map(|size| (size, size.to_string()));
     select(ui, "Text size", &mut settings.terminal_font_size, sizes);
-    ui.add(Toggle::new(&mut settings.copy_on_select, "Copy text as soon as it is selected"));
+    // Nobody could copy from a terminal there without it.
+    if !phone::is_phone(ui.ctx()) {
+        ui.add(Toggle::new(&mut settings.copy_on_select, "Copy text as soon as it is selected"));
+    }
     let confirm = "Ask before pasting more than one line";
     widgets::explained(
         ui,

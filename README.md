@@ -1,6 +1,6 @@
 # RuneDesk
 
-SSH, files over SFTP, and remote desktops (RDP) in one window, for Windows, Linux and macOS. Sessions stay on this computer. There is no account and no server behind it.
+SSH, files over SFTP, and remote desktops (RDP) in one window, for Windows, Linux, macOS, Android and iOS. Sessions stay on this device. There is no account and no server behind it.
 
 RuneDesk is written in Rust and is open source, under the [Apache License 2.0](LICENSE).
 
@@ -29,8 +29,10 @@ Every server has to be trusted once, by its fingerprint. A key that changes bloc
 | Windows 10 and 11, x64 | All tests pass on Windows 11. Nobody has tried Windows 10 |
 | Ubuntu 22.04, Debian 12, Fedora 36, Arch or newer, x86_64 | All tests pass on Ubuntu 22.04, and each package installs and opens its window. Nobody has used it on a real desktop yet |
 | macOS 11 or newer, Apple and Intel processors | An experiment: it opens on Macs with both processors, but nobody has used it on one yet. Without passkeys and security keys |
+| Android 11 or newer, 64 bit | An experiment: it opens on Android 11 and 16 in an emulator, but nobody has used it on a real device yet. [What is different there](docs/design.md#runedesk-on-a-phone-or-tablet) |
+| iPhone and iPad with iOS 15 or newer | An experiment too: it opens in the simulator. It is not in the App Store, so you have to sign it yourself |
 
-[What nobody has proven yet](docs/design.md#what-nobody-has-proven-yet) lists the gaps. The largest ones: Windows Hello and real security keys, Wayland, and most things on a Mac.
+[What nobody has proven yet](docs/design.md#what-nobody-has-proven-yet) lists the gaps. The largest ones: Windows Hello and real security keys, Wayland, and most things on a Mac or a phone.
 
 ## Install
 
@@ -45,6 +47,8 @@ RuneDesk is on [runedesk.app](https://runedesk.app/#download) and on the [releas
 | `.pkg.tar.zst` | `sudo pacman -U <file>` |
 | `.AppImage` | `chmod +x <file>`, then start it. It cannot ask polkit who is there, so it only locks once it has a security key |
 | `-macos-universal.zip` | Open the archive and move the app to Applications. The Mac refuses to open it the first time, because Apple has not checked it. Then press Open Anyway in System Settings, Privacy & Security |
+| `-android.apk` | Open it on the device. Android asks once whether the browser or the Files app may install apps. A newer version goes over the old one, and your sessions stay |
+| `-ios.ipa` | AltStore, Sideloadly or something like it, which signs the app with your own Apple account. With a free account it has to be renewed every seven days |
 
 RuneDesk sits beside RuneDesk 0.1, the old app that was made with Electron. Installing or removing one leaves the other alone. On Windows, the new one is called **RuneDesk (new)** in the Start menu while both are there.
 
@@ -72,12 +76,14 @@ Everything is in one folder. Settings, About shows it too.
 | Linux | `~/.local/share/runedesk/native` |
 | macOS | `~/Library/Application Support/runedesk/native` |
 
+On a phone, only RuneDesk can get at that folder. Removing the app removes it too.
+
 - **The library is damaged:** RuneDesk says so at the start and offers its backups. It keeps the last five and never starts over by itself.
 - **A new version does not start:** the version from before comes back by itself, and says why.
 - **An older version cannot read the library:** it offers a backup from before the update. The newer library stays, under another name.
 - **RuneDesk closed by itself:** `crashes.txt` in that folder has the place in the program. It holds no host names and no secrets. Nothing is sent anywhere.
 
-Backups hold no secrets. Those are in `vault` on Windows, and in the keyring of the system on Linux and macOS.
+Backups hold no secrets. Those are in `vault` on Windows, in the keyring of the system on Linux, macOS and iOS, and encrypted by the Keystore on Android.
 
 ## Build and test
 

@@ -11,6 +11,8 @@ use winit::event::{DeviceEvent, DeviceId, ElementState, StartCause, WindowEvent}
 use winit::event_loop::ActiveEventLoop;
 #[cfg(windows)]
 use winit::event_loop::DeviceEvents;
+#[cfg(target_os = "android")]
+use winit::keyboard::ModifiersState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::WindowId;
 
@@ -305,6 +307,11 @@ pub struct WithRawKeys<App> {
     keys: RawKeys,
     /// Whether the Command key of a Mac is down. Shortcuts with it are for this computer.
     is_command_held: bool,
+    /// What happened to the window before there was one, which Android can report. eframe
+    /// would end the program. Nothing is held back any more once there is a window.
+    early: Option<Vec<(WindowId, WindowEvent)>>,
+    #[cfg(target_os = "android")]
+    held: ModifiersState,
     #[cfg(windows)]
     hook: Option<hook::Hook>,
 }
@@ -315,6 +322,9 @@ impl<App> WithRawKeys<App> {
             app,
             keys,
             is_command_held: false,
+            early: Some(Vec::new()),
+            #[cfg(target_os = "android")]
+            held: ModifiersState::empty(),
             #[cfg(windows)]
             hook: None,
         }
@@ -338,18 +348,55 @@ impl<App> WithRawKeys<App> {
     }
 }
 
+#[cfg(target_os = "android")]
+impl<App: ApplicationHandler<UserEvent>> WithRawKeys<App> {
+    /// Tells egui which keys are held, because winit does not on Android.
+    fn hold(&mut self, event_loop: &ActiveEventLoop, id: WindowId, key: KeyCode, pressed: bool) {
+        let modifier = match key {
+            KeyCode::ControlLeft | KeyCode::ControlRight => ModifiersState::CONTROL,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => ModifiersState::SHIFT,
+            // The right one is for more characters.
+            KeyCode::AltLeft => ModifiersState::ALT,
+            _ => return,
+        };
+        self.held.set(modifier, pressed);
+        let held = WindowEvent::ModifiersChanged(self.held.into());
+        self.app.window_event(event_loop, id, held);
+    }
+}
+
 impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithRawKeys<App> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(early) = &mut self.early {
+            return early.push((id, event));
+        }
+        #[cfg(target_os = "ios")]
+        let event = as_typed(event);
         match &event {
             WindowEvent::KeyboardInput { event: key, is_synthetic, .. } => {
                 let pressed = key.state == ElementState::Pressed;
+                #[cfg(target_os = "android")]
+                if let PhysicalKey::Code(code) = key.physical_key {
+                    self.hold(event_loop, id, code, pressed);
+                }
+                // This one belongs to the phone and not to a keyboard.
+                let is_back = cfg!(target_os = "android")
+                    && key.physical_key == PhysicalKey::Code(KeyCode::BrowserBack);
                 // Nobody pressed a synthetic one. Its release is real enough.
-                let is_for_us = *is_synthetic || self.is_command_held;
+                let is_for_us = *is_synthetic || self.is_command_held || is_back;
                 if let PhysicalKey::Code(code) = key.physical_key
                     && !(is_for_us && pressed)
                     && self.keys.key(code, pressed, key.repeat)
                 {
                     return;
+                }
+                // egui does not get at the clipboard there.
+                #[cfg(target_os = "android")]
+                if pressed
+                    && key.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+                    && self.held.control_key()
+                {
+                    super::phone::paste();
                 }
             }
             WindowEvent::ModifiersChanged(held) => {
@@ -357,7 +404,13 @@ impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithR
             }
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => self.keys.click(),
             // Whatever is still down goes up somewhere else, such as on the lock screen.
-            WindowEvent::Focused(false) => self.keys.0.lock().taken.clear(),
+            WindowEvent::Focused(false) => {
+                self.keys.0.lock().taken.clear();
+                #[cfg(target_os = "android")]
+                {
+                    self.held = ModifiersState::empty();
+                }
+            }
             _ => {}
         }
         self.app.window_event(event_loop, id, event);
@@ -373,6 +426,9 @@ impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithR
         #[cfg(windows)]
         event_loop.listen_device_events(DeviceEvents::Never);
         self.app.resumed(event_loop);
+        for (id, event) in self.early.take().unwrap_or_default() {
+            self.window_event(event_loop, id, event);
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -400,6 +456,27 @@ impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithR
     fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
         self.app.memory_warning(event_loop);
     }
+}
+
+/// The keyboard on the screen of an iPhone knows letters and not keys. winit says that each
+/// was a key too, so a remote desktop would get it twice. For Return it types a line break,
+/// which egui would not take for the key.
+#[cfg(target_os = "ios")]
+fn as_typed(mut event: WindowEvent) -> WindowEvent {
+    use winit::keyboard::{Key, NamedKey, NativeKey};
+
+    if let WindowEvent::KeyboardInput { event: key, .. } = &mut event
+        && let Key::Character(text) = &key.logical_key
+    {
+        if text == "\n" {
+            key.logical_key = Key::Named(NamedKey::Enter);
+            key.physical_key = PhysicalKey::Code(KeyCode::Enter);
+            key.text = None;
+        } else {
+            key.logical_key = Key::Unidentified(NativeKey::Unidentified);
+        }
+    }
+    event
 }
 
 /// Which of the keys that stay on are on.
@@ -444,6 +521,57 @@ pub fn layout() -> u32 {
 #[cfg(not(windows))]
 pub fn layout() -> u32 {
     0
+}
+
+/// The code of the key that a keyboard for English in the United States has for this. The
+/// one on the screen of a phone only says what a key means.
+pub fn scancode_in_english(key: egui::Key) -> Option<u16> {
+    use egui::Key;
+
+    // The keys of a row follow each other.
+    const ROWS: [(u16, &[u8]); 4] =
+        [(0x02, b"1234567890"), (0x10, b"QWERTYUIOP"), (0x1E, b"ASDFGHJKL"), (0x2C, b"ZXCVBNM")];
+    if let [letter] = key.name().as_bytes() {
+        return ROWS.iter().find_map(|(first, row)| {
+            let place = row.iter().position(|it| it == letter)?;
+            Some(first + u16::try_from(place).ok()?)
+        });
+    }
+    let function = |first: Key, code: u16| code + (key as u16 - first as u16);
+    Some(match key {
+        Key::Escape => 0x01,
+        Key::Minus => 0x0C,
+        Key::Backspace => 0x0E,
+        Key::Tab => 0x0F,
+        Key::OpenBracket => 0x1A,
+        Key::CloseBracket => 0x1B,
+        Key::Enter => 0x1C,
+        Key::Backslash => 0x2B,
+        Key::Slash => 0x35,
+        Key::Space => 0x39,
+        Key::F1
+        | Key::F2
+        | Key::F3
+        | Key::F4
+        | Key::F5
+        | Key::F6
+        | Key::F7
+        | Key::F8
+        | Key::F9
+        | Key::F10 => function(Key::F1, 0x3B),
+        Key::F11 | Key::F12 => function(Key::F11, 0x57),
+        Key::Home => 0xE047,
+        Key::ArrowUp => 0xE048,
+        Key::PageUp => 0xE049,
+        Key::ArrowLeft => 0xE04B,
+        Key::ArrowRight => 0xE04D,
+        Key::End => 0xE04F,
+        Key::ArrowDown => 0xE050,
+        Key::PageDown => 0xE051,
+        Key::Insert => 0xE052,
+        Key::Delete => 0xE053,
+        _ => return None,
+    })
 }
 
 /// `None` for keys that only mean something to this computer, such as the volume.
@@ -603,6 +731,26 @@ mod tests {
         assert_eq!(waiting(&keys), []);
         assert!(!keys.key(KeyCode::AudioVolumeUp, true, false), "this computer is louder then");
         assert!(!keys.key(KeyCode::SuperLeft, true, false), "its menu opens here");
+    }
+
+    #[test]
+    fn a_key_without_a_place_gets_the_one_it_has_in_english() {
+        use egui::Key;
+        let same = [
+            (Key::Num1, KeyCode::Digit1),
+            (Key::Num0, KeyCode::Digit0),
+            (Key::P, KeyCode::KeyP),
+            (Key::L, KeyCode::KeyL),
+            (Key::M, KeyCode::KeyM),
+            (Key::F1, KeyCode::F1),
+            (Key::F10, KeyCode::F10),
+            (Key::F12, KeyCode::F12),
+            (Key::ArrowLeft, KeyCode::ArrowLeft),
+        ];
+        for (key, place) in same {
+            assert_eq!(scancode_in_english(key), scancode(place), "{key:?}");
+        }
+        assert_eq!(scancode_in_english(Key::BrowserBack), None);
     }
 
     #[test]

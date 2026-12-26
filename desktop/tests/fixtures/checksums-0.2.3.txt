@@ -1,0 +1,7 @@
+8e457d6dcd2a1b8dccaa699551fbb9f3584633ea7ef32316acc305c970e02e9a  runedesk-app-0.2.3-amd64.deb
+6da4b3514bf11fa601c5b6f94e9a9c20f5a8109525cd204486dc5bfe80595567  runedesk-app-0.2.3-macos-universal.zip
+ee8a61cfde410427b0139bb2d44386f5d2d2e4257a4bbe9837a22f00b7764afb  runedesk-app-0.2.3-x86_64.AppImage
+1bbdeb95d6901812c25bb2979c2b64bd70085a0ed4b3a1de551c3fde230df588  runedesk-app-0.2.3-x86_64.pkg.tar.zst
+cc66c7270c9f77e9e967f6a25bfe077dff929e0b6256225e9e50bff98dfafd46  runedesk-app-0.2.3-x86_64.rpm
+e3291a4a137e6ce1656e1456104fae30f458e38da988e9c91954597fa3300e33  runedesk-app-v0.2.3-x86_64-pc-windows-msvc-setup.exe
+3d6f33139bfa931abf6db3b6e365c2d775cd31320093f770f865ee19b4d087ae  runedesk-app-v0.2.3-x86_64-pc-windows-msvc.zip

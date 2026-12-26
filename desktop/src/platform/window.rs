@@ -81,6 +81,7 @@ fn work_area() -> Option<Rect> {
 
 /// Says why RuneDesk did not start or had to stop, and waits until the person has read it.
 /// On Linux it needs `zenity`, and says nothing without it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn show_failure(reason: &str) {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)

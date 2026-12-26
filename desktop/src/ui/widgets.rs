@@ -9,6 +9,7 @@ use fastframe_ui::{Button, Picker, TextRole, Toggle, Tokens, Tooltip, tokens};
 
 use super::icons::Icon;
 use super::keys::{self, Command};
+use super::phone;
 use crate::model::{Millis, Protocol};
 use crate::platform::viewer;
 use crate::ui::theme;
@@ -76,6 +77,7 @@ pub fn message(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         ui.add_space((height * 0.24).min(150.0));
         column(ui, 480.0, add);
         ui.add_space(20.0);
+        phone::follow_field(ui);
     });
 }
 

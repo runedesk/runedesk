@@ -8,4 +8,4 @@ Helpful to know: the version (Settings, About), the system, what somebody could 
 
 Only the latest version gets fixes. On Windows and as an AppImage, RuneDesk updates itself.
 
-What RuneDesk protects and what it does not is in [How RuneDesk behaves, and why](docs/design.md). In short: secrets are protected by DPAPI on Windows, the Secret Service on Linux and the keychain on a Mac. The lock of the app is a gate and not encryption.
+What RuneDesk protects and what it does not is in [How RuneDesk behaves, and why](docs/design.md). In short: secrets are protected by DPAPI on Windows, the Secret Service on Linux, the keychain on a Mac and on iOS, and the Keystore on Android. The lock of the app is a gate and not encryption.

@@ -5,8 +5,13 @@ mod config;
 mod devices;
 mod engine;
 mod failure;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod folder;
+// Phones share no folder, which half of this is for.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), expect(dead_code))]
 mod limited;
 mod picture;
+#[cfg_attr(any(target_os = "android", target_os = "ios"), expect(dead_code))]
 mod pieces;
 
 use std::sync::Arc;

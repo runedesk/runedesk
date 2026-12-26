@@ -455,7 +455,7 @@ fn ssh_config_hosts_are_previewed_before_they_are_imported() {
     assert!(desktop.shows("ops@edge.example:22"));
 
     // The message about it does not lie on the menu.
-    assert!(desktop.shows("Imported 2 hosts."));
+    desktop.wait_for("Imported 2 hosts.");
     preview(&mut desktop, config, "Import 0 hosts");
     assert!(desktop.shows("ops@edge.example:22 · already saved"));
 }

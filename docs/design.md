@@ -191,7 +191,7 @@ What works, and how that is known. The test server is the one from the IronRDP p
 - A look or a download that fails says why in the settings, and can be repeated there.
 - RuneDesk only accepts what the maintainer has signed. A version without that signature is not even announced. See [Publishing a release](building.md#publishing-a-release).
 - It can replace a copy from the Windows installer, a portable copy whose folder is still whole, and an AppImage in a folder of the person.
-- **Every other copy gets advice instead.** A package has to be replaced with the same kind of package: there is no package repository yet, so a command such as `apt upgrade` would find nothing. A Mac only lets a program replace itself if Apple knows who made it.
+- **Every other copy gets advice instead.** A package has to be replaced with the same kind of package: there is no package repository yet, so a command such as `apt upgrade` would find nothing. A Mac only lets a program replace itself if Apple knows who made it. A phone never does.
 - The version from before comes back if the new one ends, or does not show the library within a minute. That includes a new version that cannot open the library. RuneDesk then says why, in a message that stays until someone closes it.
 - Before a new version changes the format of the library, it makes a backup. If someone goes back to an older version, that one offers the backups it can read, and keeps the newer library under another name. What was changed since is only in the newer one.
 - A preview takes the highest version on the release page. Every other version only looks at the latest one there.
@@ -272,6 +272,25 @@ The same program is built for the Mac as well. It opens on Macs with both proces
 - A terminal on the Mac is a login shell, so it finds what Homebrew installed. FreeRDP is looked for there too.
 - Missing: passkeys and security keys, and new versions that install themselves.
 
+## RuneDesk on a phone or tablet
+
+The same program runs on Android 11 or newer and on iPhones and iPads with iOS 15 or newer. So a phone has the same library, connections and settings, and a change for computers is one for phones too. It opens on emulators, but **nobody has used it on a real device yet**, so it is an experiment.
+
+- **A tap opens a session**, because nobody taps twice on a phone. A long touch opens the menu that the right button opens elsewhere. Dragging scrolls, so sessions get into another folder with their menu, and keep the order that they have.
+- **A row of keys sits below each terminal**: Esc, Tab, Ctrl, Alt, Paste, the arrows, and what a keyboard on a screen hides or lacks. Ctrl and Alt count for the next key. The button at its end hides the keyboard or brings it back.
+- **A real keyboard** works on Android with Ctrl, Alt, Ctrl+C and Ctrl+V. Its keys do not pass through the app of the keyboard on the screen, which keeps some of them and would change their order. So it types what its layout has, and words in Japanese or Korean need the keyboard on the screen.
+- In a terminal, dragging scrolls. A long touch selects a word, dragging on selects more, and lifting the finger copies it, whatever the settings say. A program that uses the mouse gets the taps.
+- **On a remote desktop** a tap is a click, a long touch is one with the right button, and dragging drags. Two fingers turn the wheel. The keyboard of the phone opens with its button, because it would cover half of the picture. It types characters and not keys, so the layout on the server does not matter. The desktop keeps its size while the keyboard is there.
+- **On a narrow screen** there is one thing at a time: no splits, and the files take the place of the terminal. A tablet has room for both.
+- The Back button and gesture of Android close what is in front, then lead to the list, and then out of the app. Open sessions go on.
+- **The system can stop RuneDesk while another app is in front.** iOS pauses it after a few seconds, and Android can end it when it needs the memory. Connections do not last long then. RuneDesk does not ask for the right to run in the background. Android 11 also starts it again when someone switches between gestures and buttons.
+- Saved secrets are in the keychain of iOS, or encrypted with a key that never leaves the Keystore of an Android device. So Android makes no backup of RuneDesk: the library would come back without its secrets.
+- Fingerprint, face or the code of the device verify people.
+- A chosen key file is copied to where only RuneDesk can read it, because an app does not get to keep the place of a file. Downloads go to Downloads on Android, and into the folder RuneDesk in the Files app on an iPhone.
+- **An app cannot replace itself**, so RuneDesk says when there is a new version and how to install it. The rule about the signature of the maintainer holds there too.
+- For the iPhone, the app has no signature. Whoever installs it signs it with their own account at Apple, for example with AltStore or Sideloadly. With a free account that lasts seven days at a time. The App Store and TestFlight need a paid account for RuneDesk.
+- Missing: Ctrl, Alt and the arrows of a real keyboard on an iPhone or iPad, terminals on the phone itself, a shared folder on remote desktops, passkeys and security keys, FreeRDP. On Android, TalkBack cannot read the window, because the library that draws it does not support that yet.
+
 ## What nobody has proven yet
 
 The tests use the real interface without a window, real servers on the same computer, and invented data. These need people or devices that the tests do not have:
@@ -279,6 +298,7 @@ The tests use the real interface without a window, real servers on the same comp
 - **On Windows:** Windows Hello, a real passkey and a real security key, the sound of a remote desktop, and moving the window to a monitor with another scale.
 - **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
 - **On a Mac:** everything beyond opening the window.
+- **On a phone:** a real device, its keyboard in other languages, and the prompts for a fingerprint or a face.
 - A screen reader, and hours of use without a break.
 
 Reports about any of these are very welcome, also when it simply works.

@@ -5,17 +5,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Color32, ColorImage, Context, CursorIcon, Event, EventFilter, Id, Modifiers, MouseWheelUnit,
-    PointerButton, Pos2, Rect, Response, Role, Sense, TextureHandle, TextureOptions, Ui, Vec2,
-    WidgetInfo, vec2,
+    Color32, ColorImage, Context, CursorIcon, Event, EventFilter, Id, ImeEvent, Key, Modifiers,
+    MouseWheelUnit, PointerButton, Pos2, Rect, Response, Role, Sense, TextureHandle,
+    TextureOptions, Ui, Vec2, WidgetInfo, vec2,
 };
 use fastframe_ui::{Menu, MenuItem};
 
 use super::icons::Icon;
 use super::keys::{self, Command};
+use super::phone::{self, KeyRow};
 use super::terminal::toggle_fullscreen;
 use super::{Action, Scene, widgets};
-use crate::platform::keyboard::RawKey;
+use crate::platform::keyboard::{RawKey, scancode_in_english};
 use crate::rdp::{MouseButton, MousePosition, Operation, Scancode, Signal, WheelRotations};
 use crate::runtime::Input;
 use crate::screen::{Change, Clip, Layout, Pointer, ScreenSize, SharedScreen};
@@ -66,6 +67,8 @@ pub struct View {
     held: Vec<MouseButton>,
     /// Movement that was too small to pass on.
     wheel: Vec2,
+    /// How far down the picture the last touch was, from 0 to 1.
+    touched: f32,
     /// The scan codes that are down, and those whose release is not for the server.
     down: Vec<u16>,
     kept: Vec<u16>,
@@ -120,10 +123,7 @@ pub fn send_keys_button(ui: &mut Ui, scene: &mut Scene, tab: &Tab) -> bool {
                 item = item.shortcut(shortcut);
             }
             if menu.add(item).clicked() {
-                let down = scancodes.iter().map(|key| Scancode::from_u16(*key));
-                let up = down.clone().rev().map(Operation::KeyReleased);
-                let typed = down.map(Operation::KeyPressed).chain(up).collect();
-                send(scene, tab, Signal::Do(typed));
+                send(scene, tab, Signal::Do(chord(scancodes)));
             }
         }
     });
@@ -134,7 +134,14 @@ impl View {
     /// Draws the desktop in the rest of the pane. `keyboard` is whether it may have
     /// the keyboard and the mouse, because nothing is open above it. Returns whether
     /// someone wants to get to the buttons of this window instead.
-    pub fn show(&mut self, ui: &mut Ui, scene: &mut Scene, target: Target, keyboard: bool) -> bool {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        scene: &mut Scene,
+        target: Target,
+        keyboard: bool,
+        keys: &mut KeyRow,
+    ) -> bool {
         let Target { tab, screen } = target;
         let Some(size) = screen.lock().size() else { return false };
         let largest = ui.input(|input| input.max_texture_side);
@@ -150,17 +157,28 @@ impl View {
         let response = ui.interact(area, id, Sense::click_and_drag());
         self.upload(ui.ctx(), target);
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-        let rect = size.place(area, ui.ctx().pixels_per_point());
+        let rect = if phone::is_typing(ui.ctx()) {
+            self.place_above_keyboard(size, area, ui.ctx().pixels_per_point())
+        } else {
+            size.place(area, ui.ctx().pixels_per_point())
+        };
         let place = Place { size, rect };
         if let Some((_, picture)) = &self.picture {
             let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            ui.painter().image(picture.id(), rect, whole, Color32::WHITE);
+            ui.painter().with_clip_rect(area).image(picture.id(), rect, whole, Color32::WHITE);
         }
 
         let focused = self.settle_keyboard(ui, scene, tab, &response, keyboard);
         let mut done = Vec::new();
         let mut commands = Vec::new();
         self.input(ui, scene, place, &response, focused, (&mut done, &mut commands));
+        if focused && scene.is_phone {
+            self.touch(ui, place, &response, &mut done);
+            type_on_screen(keys.complete(ui.input(|input| input.events.clone())), &mut done);
+            if keys.opens_keyboard {
+                phone::ask_for_keyboard(ui, area);
+            }
+        }
         if focused && response.contains_pointer() {
             self.show_pointer(ui, screen, place);
         }
@@ -176,6 +194,17 @@ impl View {
         });
         ui.advance_cursor_after_rect(area);
         commands.contains(&Command::LeaveDesktop)
+    }
+
+    /// The picture keeps its width while a keyboard covers the lower part of the pane.
+    /// What someone touched last stays in sight.
+    fn place_above_keyboard(&self, size: ScreenSize, area: Rect, pixels_per_point: f32) -> Rect {
+        let needed = area.width() * f32::from(size.height) / f32::from(size.width);
+        let whole = area.with_max_y(area.top() + needed.max(area.height()));
+        let picture = size.place(whole, pixels_per_point);
+        let hidden = whole.height() - area.height();
+        let above = (self.touched * whole.height() - area.height() / 2.0).clamp(0.0, hidden);
+        picture.translate(vec2(0.0, -above))
     }
 
     /// The desktop is out of sight, or something else took its place.
@@ -328,7 +357,9 @@ impl View {
                 }
                 clicks += 1;
             }
-            self.mouse(&event, place, is_over, done);
+            if !scene.is_phone {
+                self.mouse(&event, place, is_over, done);
+            }
         }
         for key in keys {
             self.key(key, done, commands);
@@ -403,13 +434,50 @@ impl View {
                     MouseWheelUnit::Point => delta / TOUCHPAD_NOTCH,
                     MouseWheelUnit::Page => delta * NOTCHES_PER_PAGE,
                 };
-                // Here the content goes to the right, and over there the view does.
-                self.wheel += vec2(-notches.x, notches.y) * NOTCH;
-                turn(&mut self.wheel.y, true, done);
-                turn(&mut self.wheel.x, false, done);
+                self.turn_wheel(notches, done);
             }
             _ => {}
         }
+    }
+
+    fn turn_wheel(&mut self, notches: Vec2, done: &mut Vec<Operation>) {
+        // Here the content goes to the right, and over there the view does.
+        self.wheel += vec2(-notches.x, notches.y) * NOTCH;
+        turn(&mut self.wheel.y, true, done);
+        turn(&mut self.wheel.x, false, done);
+    }
+
+    /// What fingers do. A touch is a click and a long one is a click with the right
+    /// button. One finger that moves holds the left button, and two turn the wheel.
+    fn touch(&mut self, ui: &Ui, place: Place, response: &Response, done: &mut Vec<Operation>) {
+        let (at, from, fingers) = ui.input(|input| {
+            (input.pointer.interact_pos(), input.pointer.press_origin(), input.multi_touch())
+        });
+        let Some(at) = at else { return };
+        let left = MouseButton::Left;
+        let is_holding = self.held.contains(&left);
+        if response.long_touched() || response.clicked() {
+            let button = if response.long_touched() { MouseButton::Right } else { left };
+            move_to(done, place.position(at));
+            done.push(Operation::MouseButtonPressed(button));
+            done.push(Operation::MouseButtonReleased(button));
+        } else if let Some(fingers) = fingers.filter(|_| !is_holding) {
+            self.turn_wheel(fingers.translation_delta / TOUCHPAD_NOTCH, done);
+        } else if let Some(from) = from.filter(|_| response.drag_started()) {
+            self.held.push(left);
+            move_to(done, place.position(from));
+            done.push(Operation::MouseButtonPressed(left));
+            move_to(done, place.position(at));
+        } else if is_holding {
+            move_to(done, place.position(at));
+            if !response.dragged() {
+                self.held.clear();
+                done.push(Operation::MouseButtonReleased(left));
+            }
+        } else {
+            return;
+        }
+        self.touched = ((at.y - place.rect.top()) / place.rect.height()).clamp(0.0, 1.0);
     }
 
     fn show_pointer(&mut self, ui: &Ui, screen: &SharedScreen, place: Place) {
@@ -433,6 +501,45 @@ impl View {
         let rect = Rect::from_min_size(at - tip * scale, texture.resolution_vec2() * scale);
         let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter().image(texture.id(), rect, whole, Color32::WHITE);
+    }
+}
+
+/// Keys that go down one after the other, and up again.
+fn chord(scancodes: &[u16]) -> Vec<Operation> {
+    let down = scancodes.iter().map(|key| Scancode::from_u16(*key));
+    let up = down.clone().rev().map(Operation::KeyReleased);
+    down.map(Operation::KeyPressed).chain(up).collect()
+}
+
+/// Passes on what comes from a keyboard on the screen. It knows letters and not keys.
+fn type_on_screen(events: Vec<Event>, done: &mut Vec<Operation>) {
+    let press = |key: Key, held: Modifiers| {
+        let key = scancode_in_english(key)?;
+        let held = [(held.ctrl, CTRL_KEYS), (held.alt, ALT_KEYS), (held.shift, SHIFT_KEYS)];
+        let held = held.into_iter().filter(|(is_held, _)| *is_held).map(|(_, keys)| keys[0]);
+        Some(chord(&held.chain([key]).collect::<Vec<_>>()))
+    };
+    let mut held = Modifiers::NONE;
+    for event in events {
+        match event {
+            Event::ModifiersChanged(modifiers) => held = modifiers,
+            Event::Key { key, pressed: true, modifiers, .. } => {
+                done.extend(press(key, modifiers).unwrap_or_default());
+            }
+            Event::Text(text) | Event::Ime(ImeEvent::Commit(text)) => {
+                let key = Key::from_name(&text.to_uppercase()).filter(|_| held.any());
+                done.extend(key.and_then(|key| press(key, held)).unwrap_or_else(|| {
+                    let letters = text.chars().flat_map(|letter| {
+                        [
+                            Operation::UnicodeKeyPressed(letter),
+                            Operation::UnicodeKeyReleased(letter),
+                        ]
+                    });
+                    letters.collect()
+                }));
+            }
+            _ => {}
+        }
     }
 }
 

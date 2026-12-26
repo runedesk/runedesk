@@ -103,28 +103,80 @@ impl Releases {
     }
 
     fn updater(&self) -> Result<Updater, String> {
-        let transport =
-            ReqwestTransport::new(reqwest::blocking::Client::builder()).map_err(explain)?;
+        let transport = ReqwestTransport::new(client()).map_err(explain)?;
         Ok(Updater::new(self.config, transport).with_source(self.source.clone()))
     }
 
-    fn way(&self, updater: &Updater, release: &Release) -> Result<Way, String> {
+    /// `None` if there is nothing in the release for this system.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn way(updater: &Updater, release: &Release) -> Result<Option<Way>, String> {
         // Also for a copy that someone has to replace. Nobody should hear of a version that
         // the maintainer did not sign.
         let verified = updater.verify(release).map_err(explain)?;
-        Ok(match updater.installable(&verified) {
+        Ok(Some(match updater.installable(&verified) {
             Ok(_) => Way::Here,
             Err(reason) => Way::ByHand(by_hand(reason)),
-        })
+        }))
     }
+
+    /// The same for phones, which the library does not know. An app cannot replace itself
+    /// there.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn way(_: &Updater, release: &Release) -> Result<Option<Way>, String> {
+        let client = client().build().map_err(explain)?;
+        let version = &release.version;
+        let fetch = |name: &str| {
+            let address = format!("{}/download/v{version}/{name}", page());
+            let answer = client.get(address).send().and_then(|answer| answer.error_for_status());
+            answer.and_then(|answer| answer.bytes()).map_err(explain)
+        };
+        let checksums = fetch("checksums.txt")?;
+        if !is_signed(&checksums, &fetch("checksums.txt.sig")?) {
+            return Err(format!("The maintainer did not sign version {version}."));
+        }
+        let (package, advice) = if cfg!(target_os = "android") {
+            ("android.apk", "Download the .apk file and open it. Your sessions stay.")
+        } else {
+            ("ios.ipa", "Download the .ipa file and install it the same way as this copy.")
+        };
+        let package = format!("runedesk-app-{version}-{package}");
+        let is_there = String::from_utf8_lossy(&checksums).lines().any(|it| it.ends_with(&package));
+        Ok(is_there.then(|| Way::ByHand(advice.to_owned())))
+    }
+}
+
+/// What asks GitHub.
+fn client() -> reqwest::blocking::ClientBuilder {
+    let client = reqwest::blocking::Client::builder();
+    // Reading them in the usual way takes Java code that RuneDesk does not have.
+    #[cfg(target_os = "android")]
+    let client = {
+        let trusted = rustls_native_certs::load_native_certs().certs;
+        client
+            .tls_certs_only(trusted.iter().filter_map(|it| reqwest::Certificate::from_der(it).ok()))
+    };
+    client
+}
+
+/// Whether these are the checksums of the maintainer.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+fn is_signed(checksums: &[u8], signature: &[u8]) -> bool {
+    use ring::signature::{ED25519, UnparsedPublicKey};
+
+    let (digits, _) = PUBLISHER_KEY.as_bytes().as_chunks::<2>();
+    let byte = |two: &[u8; 2]| u8::from_str_radix(str::from_utf8(two).ok()?, 16).ok();
+    let key: Option<Vec<_>> = digits.iter().map(byte).collect();
+    key.is_some_and(|key| {
+        UnparsedPublicKey::new(&ED25519, key).verify(checksums, signature).is_ok()
+    })
 }
 
 impl Updates for Releases {
     fn look(&self) -> Result<Option<Update>, String> {
         let updater = self.updater()?;
         let Some(release) = updater.check().map_err(explain)? else { return Ok(None) };
-        let way = self.way(&updater, &release)?;
-        Ok(Some(Update { version: release.version, way }))
+        let way = Self::way(&updater, &release)?;
+        Ok(way.map(|way| Update { version: release.version, way }))
     }
 
     fn download(&self, version: &str, progress: &dyn Fn(u8)) -> Result<Job, String> {
@@ -152,6 +204,10 @@ fn explain(error: impl Display) -> String {
 }
 
 /// What someone has to do when RuneDesk cannot replace itself.
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios"),
+    expect(dead_code, reason = "phones have only one way to install a version")
+)]
 fn by_hand(reason: Unsupported) -> String {
     let package = |manager, file| {
         format!(
@@ -211,6 +267,18 @@ mod tests {
     #[test]
     fn the_updater_accepts_what_it_is_told_about_runedesk() {
         CONFIG.validate().unwrap();
+    }
+
+    #[test]
+    fn only_the_maintainer_can_sign_checksums() {
+        // Those of version 0.2.3.
+        let checksums = include_bytes!("../tests/fixtures/checksums-0.2.3.txt");
+        let signature = include_bytes!("../tests/fixtures/checksums-0.2.3.txt.sig");
+        assert!(is_signed(checksums, signature));
+        let other = checksums.to_ascii_uppercase();
+        assert!(!is_signed(&other, signature));
+        assert!(!is_signed(checksums, &[0; 64]));
+        assert!(!is_signed(checksums, &[]));
     }
 
     #[test]

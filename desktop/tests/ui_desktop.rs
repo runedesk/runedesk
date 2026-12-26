@@ -12,13 +12,13 @@ use egui::{
     Color32, ColorImage, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2,
     pos2, vec2,
 };
-use harness::{CTRL, Desktop, LOCKED, NOW, Options, at_server};
+use harness::{CTRL, Desktop, LOCKED, NOW, Options, at_server, described};
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use runedesk::model::{SessionFields, TrustedKey};
 use runedesk::platform::files::Pick;
 use runedesk::platform::keyboard::EarlyKey;
 use runedesk::platform::viewer;
-use runedesk::rdp::{Operation, Signal};
+use runedesk::rdp::Signal;
 use runedesk::runtime::{Connect, Input, Progress};
 use runedesk::screen::{Clip, Layout, Region, ScreenSize};
 use runedesk::store::{Library, SecretLink, Store};
@@ -78,25 +78,6 @@ fn heard(desktop: &Desktop, connect: &Connect) -> Vec<String> {
         }
     }
     heard
-}
-
-fn described(operation: Operation) -> String {
-    let code = |key: ironrdp_input::Scancode| {
-        let (extended, code) = key.as_u8();
-        format!("{}{code:02X}", if extended { "E0 " } else { "" })
-    };
-    match operation {
-        Operation::KeyPressed(key) => format!("{} down", code(key)),
-        Operation::KeyReleased(key) => format!("{} up", code(key)),
-        Operation::MouseMove(at) => format!("at {},{}", at.x, at.y),
-        Operation::MouseButtonPressed(button) => format!("{button:?} down"),
-        Operation::MouseButtonReleased(button) => format!("{button:?} up"),
-        Operation::WheelRotations(turn) if turn.is_vertical => {
-            format!("wheel {}", turn.rotation_units)
-        }
-        Operation::WheelRotations(turn) => format!("tilt {}", turn.rotation_units),
-        other => format!("{other:?}"),
-    }
 }
 
 /// Presses these keys one after the other and lets go of them again. Returns
@@ -669,9 +650,11 @@ fn everything_on_a_desktop_can_be_larger() {
         button(at, PointerButton::Primary, true),
         button(at, PointerButton::Primary, false),
     ] {
+        // Only one frame each, because a long press is no click.
         desktop.window.event(event);
-        desktop.window.run_ok();
+        desktop.window.step();
     }
+    desktop.window.run_ok();
     assert_eq!(wanted(&connect).scale, 175);
     assert!(heard(&desktop, &connect).contains(&"resized".to_owned()));
     assert!(tap(&mut desktop, &[KeyCode::KeyA]), "whoever clicks there types on");
