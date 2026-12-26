@@ -157,8 +157,12 @@ impl CliprdrBackend for Clipboard {
             let text = decoded(response.data());
             (!text.is_empty()).then(|| Clip::Text(Secret::new(text)))
         };
-        if let Some(clip) = clip {
-            self.0.state.lock().clip = Some(clip.clone());
+        let Some(clip) = clip else { return };
+        let mut state = self.0.state.lock();
+        // Somebody may have copied something here since the server was asked.
+        if !state.is_ours {
+            state.clip = Some(clip.clone());
+            drop(state);
             (self.0.copied)(clip);
         }
     }
@@ -228,6 +232,21 @@ mod tests {
         send(&mut clipboard, "three");
         let text = |text: &str| Clip::Text(Secret::new(text.to_owned()));
         assert_eq!(*copied.lock(), [text("one"), text("two"), Clip::Picture(Arc::new(picture))]);
+    }
+
+    #[test]
+    fn a_late_answer_does_not_replace_what_was_copied_here_since() {
+        let (server, _events) = RdpInputSender::channel(1);
+        let copied = Arc::<Mutex<Vec<Clip>>>::default();
+        let log = copied.clone();
+        let mut clipboard = Clipboard::new(server, move |clip| log.lock().push(clip));
+        clipboard.on_ready();
+        clipboard.on_remote_copy(&[ClipboardFormat::new(TEXT)]);
+        let newer = Clip::Text(Secret::new("from here".to_owned()));
+        clipboard.offer(Some(newer.clone()));
+        clipboard.on_format_data_response(OwnedFormatDataResponse::new_unicode_string("older"));
+        assert_eq!(clipboard.0.state.lock().clip, Some(newer), "the server gets it when it asks");
+        assert_eq!(*copied.lock(), [], "and the clipboard here keeps it");
     }
 
     #[test]
