@@ -8,13 +8,15 @@ use egui::{
     MouseWheelUnit, OpenUrl, OutputCommand, PointerButton, Pos2, Rect, Response, Role, Sense, Ui,
     Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
 };
+use fastframe_ui::{Notification, Notifications};
 
 use super::keys::{self, Command, Place};
+use super::phone::{self, KeyRow};
 use super::theme;
 use super::{Action, Scene};
 use crate::runtime::Input;
 use crate::terminal::input::{self, Button, Mouse};
-use crate::terminal::{GridSize, Link, Select, SharedTerminal, Spot, TermMode};
+use crate::terminal::{GridSize, Link, Select, SharedTerminal, Spot, TermMode, Terminal};
 use crate::workspace::{Tab, TabId, TabState, Zoom};
 use draw::Metrics;
 
@@ -151,6 +153,7 @@ impl View {
         target: Target,
         pane: Rect,
         keyboard: Keyboard,
+        keys: &mut KeyRow,
     ) -> Wanted {
         let Target { tab, terminal } = target;
         let mut wanted = Wanted::default();
@@ -188,21 +191,26 @@ impl View {
             };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(id, all));
             self.shortcuts(ui.ctx(), scene, target, &mut wanted);
-            self.keyboard(ui, scene, target, &all, &mut wanted);
+            let events = ui.input(|input| input.filtered_events(&all));
+            self.keyboard(ui, scene, target, keys.complete(events), &mut wanted);
         }
         self.modifiers = ui.input(|input| input.modifiers);
         if focused && !self.had_keyboard {
             self.blink_from = ui.input(|input| input.time);
         }
         self.tell_focus(scene, target, focused);
-        self.mouse(ui, scene, target, &layout, &response, &mut wanted);
+        if scene.is_phone {
+            self.touch(ui, scene, target, &layout, &response, keys);
+        } else {
+            self.mouse(ui, scene, target, &layout, &response, &mut wanted);
+        }
 
         let mut screen = terminal.lock().screen();
         // Nothing can be typed any more, or not yet.
         screen.cursor = screen.cursor.filter(|_| tab.state == TabState::Open);
         let time = ui.input(|input| input.time);
         draw::screen(ui, &layout, &screen, focused, time - self.blink_from);
-        if focused {
+        if focused && (keys.opens_keyboard || !scene.is_phone) {
             self.input_method(ui, &layout, &screen, id);
         }
         response.widget_info(|| {
@@ -250,7 +258,7 @@ impl View {
         ui: &Ui,
         scene: &mut Scene,
         target: Target,
-        filter: &EventFilter,
+        events: Vec<Event>,
         wanted: &mut Wanted,
     ) {
         let Target { tab, terminal } = target;
@@ -263,7 +271,9 @@ impl View {
         // Its Command key leaves Ctrl to the program, and its Option key types characters
         // such as @.
         let is_mac = ui.ctx().os().is_mac();
-        for event in ui.input(|input| input.filtered_events(filter)) {
+        // The Alt of an iPhone comes from the row of keys, so it is no Option key.
+        let has_alt = !is_mac || phone::is_phone(ui.ctx());
+        for event in events {
             match event {
                 Event::ModifiersChanged(modifiers) => held = modifiers,
                 Event::Copy => {
@@ -283,7 +293,7 @@ impl View {
                     typed.extend(input::key(key, with, mode).unwrap_or_default());
                 }
                 Event::Paste(text) if open => wanted.paste = Some(text),
-                Event::Text(text) => typed.extend(input::text(&text, held.alt && !is_mac)),
+                Event::Text(text) => typed.extend(input::text(&text, held.alt && has_alt)),
                 Event::Ime(ImeEvent::Preedit { text, .. }) => self.composing = text,
                 Event::Ime(ImeEvent::Commit(text)) => {
                     self.composing.clear();
@@ -401,13 +411,7 @@ impl View {
         if self.selecting
             && let Some(to) = now_at
         {
-            // Dragging past the edge goes on through the scrollback.
-            let above = to.y < layout.origin.y;
-            if above || to.y > layout.rect.bottom() {
-                terminal.scroll(if above { 1 } else { -1 });
-                ui.ctx().request_repaint();
-            }
-            terminal.extend_selection(layout.spot(to));
+            extend_selection(ui, &mut terminal, layout, to);
         }
         if response.drag_stopped() {
             selected = std::mem::take(&mut self.selecting);
@@ -440,7 +444,6 @@ impl View {
         response: &Response,
         remote: bool,
     ) {
-        let Target { tab, terminal } = target;
         let Some(at) = response.hover_pos() else { return };
         let events = ui.input(|input| input.events.clone());
         for event in events {
@@ -454,7 +457,7 @@ impl View {
             if modifiers.command {
                 for _ in 0..whole_steps(&mut self.wheel.zoom, notches).unsigned_abs() {
                     let zoom = if notches > 0.0 { Zoom::In } else { Zoom::Out };
-                    scene.actions.push(Action::Zoom(tab.id, zoom));
+                    scene.actions.push(Action::Zoom(target.tab.id, zoom));
                 }
                 continue;
             }
@@ -464,23 +467,86 @@ impl View {
                 MouseWheelUnit::Point => delta.y / layout.metrics.cell.y,
                 MouseWheelUnit::Line | MouseWheelUnit::Page => notches * LINES_PER_NOTCH,
             };
-            let lines = whole_steps(&mut self.wheel.lines, lines);
-            if lines == 0 {
-                continue;
-            }
+            self.scroll(scene, target, (layout.spot(at), modifiers), lines, remote);
+        }
+    }
+
+    /// Scrolls once this makes a whole line, or tells the program about it.
+    fn scroll(
+        &mut self,
+        scene: &mut Scene,
+        Target { tab, terminal }: Target,
+        (spot, modifiers): (Spot, Modifiers),
+        lines: f32,
+        remote: bool,
+    ) {
+        let lines = whole_steps(&mut self.wheel.lines, lines);
+        if lines == 0 {
+            return;
+        }
+        let mut terminal = terminal.lock();
+        let mode = terminal.mode();
+        let sent = if remote {
+            let wheel = if lines > 0 { Mouse::WheelUp } else { Mouse::WheelDown };
+            let report = input::mouse(wheel, spot.column, spot.line, modifiers, mode);
+            report.map(|report| report.repeat(lines.unsigned_abs() as usize))
+        } else {
+            input::wheel_as_arrows(lines, mode).filter(|_| tab.state == TabState::Open)
+        };
+        match sent {
+            Some(bytes) => scene.actions.push(Action::Send(tab.connection, Input::Keys(bytes))),
+            None => terminal.scroll(lines),
+        }
+    }
+
+    /// What fingers do. They have no wheel and no second button, so one that moves
+    /// scrolls. One that stays selects the word below it, and more while it moves on.
+    fn touch(
+        &mut self,
+        ui: &Ui,
+        scene: &mut Scene,
+        target: Target,
+        layout: &Layout,
+        response: &Response,
+        keys: &mut KeyRow,
+    ) {
+        let Target { tab, terminal } = target;
+        let pointer = ui.input(|input| (input.pointer.interact_pos(), input.pointer.any_down()));
+        let (Some(at), is_down) = pointer else { return };
+        let spot = layout.spot(at);
+        let mode = terminal.lock().mode();
+        let remote = tab.state == TabState::Open && mode.intersects(TermMode::MOUSE_MODE);
+        if response.long_touched() {
+            terminal.lock().select(Select::Words, spot);
+            self.selecting = true;
+        } else if self.selecting {
             let mut terminal = terminal.lock();
-            let mode = terminal.mode();
-            let sent = if remote {
-                let wheel = if lines > 0 { Mouse::WheelUp } else { Mouse::WheelDown };
-                let spot = layout.spot(at);
-                let report = input::mouse(wheel, spot.column, spot.line, modifiers, mode);
-                report.map(|report| report.repeat(lines.unsigned_abs() as usize))
-            } else {
-                input::wheel_as_arrows(lines, mode).filter(|_| tab.state == TabState::Open)
-            };
-            match sent {
-                Some(bytes) => scene.actions.push(Action::Send(tab.connection, Input::Keys(bytes))),
-                None => terminal.scroll(lines),
+            if is_down {
+                return extend_selection(ui, &mut terminal, layout, at);
+            }
+            self.selecting = false;
+            // There is no key for it.
+            if let Some(text) = terminal.selected_text() {
+                scene.actions.push(Action::Copy(text));
+                Notifications::push(ui.ctx(), Notification::success("Copied."));
+            }
+        } else if response.dragged() {
+            let lines = response.drag_delta().y / layout.metrics.cell.y;
+            let lines = if remote { lines / LINES_PER_NOTCH } else { lines };
+            self.scroll(scene, target, (spot, Modifiers::NONE), lines, remote);
+        } else if response.clicked() {
+            let mut terminal = terminal.lock();
+            if let Some(link) = terminal.link_at(spot.column, spot.line) {
+                return ui.ctx().open_url(OpenUrl::new_tab(link.url));
+            }
+            terminal.clear_selection();
+            keys.opens_keyboard = true;
+            let click = [Mouse::Press(Button::Left), Mouse::Release(Button::Left)];
+            let reports = click
+                .map(|event| input::mouse(event, spot.column, spot.line, Modifiers::NONE, mode));
+            if remote {
+                let sent = reports.into_iter().flatten().flatten().collect();
+                scene.actions.push(Action::Send(tab.connection, Input::Keys(sent)));
             }
         }
     }
@@ -615,6 +681,16 @@ pub(super) fn fit(ui: &Ui, scene: &mut Scene, target: Target, pane: Rect) -> Lay
 pub fn toggle_fullscreen(ctx: &Context) {
     let full = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+}
+
+/// Selects up to there. Past the edge, that goes on through the scrollback.
+fn extend_selection(ui: &Ui, terminal: &mut Terminal, layout: &Layout, to: Pos2) {
+    let above = to.y < layout.origin.y;
+    if above || to.y > layout.rect.bottom() {
+        terminal.scroll(if above { 1 } else { -1 });
+        ui.ctx().request_repaint();
+    }
+    terminal.extend_selection(layout.spot(to));
 }
 
 /// Adds to what has been collected and takes the whole steps out of it.

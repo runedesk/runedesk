@@ -7,6 +7,7 @@ use fastframe_ui::{
 
 use super::icons::Icon;
 use super::keys::{self, Command, Place};
+use super::phone;
 use super::secret_field::SecretField;
 use super::widgets::{self, field};
 use super::{Action, Scene};
@@ -227,6 +228,7 @@ impl Editor {
                     });
                     ui.add_space(16.0);
                 });
+                phone::follow_field(ui);
             });
         });
         // Menus and pickers take Escape first, so what is left closes the form.
@@ -362,7 +364,8 @@ impl Editor {
 
         let mut protocol = self.draft.fields.protocol;
         field(ui, "Protocol", None, |ui| {
-            widgets::choices(ui, &mut protocol, Protocol::ALL, |protocol| protocol.as_str());
+            let protocols = scene.protocols();
+            widgets::choices(ui, &mut protocol, &protocols, |protocol| protocol.as_str());
         });
         if protocol != self.draft.fields.protocol {
             self.draft.set_protocol(protocol);
@@ -528,9 +531,9 @@ impl Editor {
 
     fn option_fields(&mut self, ui: &mut Ui, scene: &mut Scene) {
         let fields = &mut self.draft.fields;
-        ui.columns(2, |columns| {
+        ui.columns(if scene.is_narrow { 1 } else { 2 }, |columns| {
             folder_field(&mut columns[0], scene.library, &mut fields.folder);
-            field(&mut columns[1], "Tags, separated by commas", None, |ui| {
+            field(columns.last_mut().unwrap(), "Tags, separated by commas", None, |ui| {
                 Input::new(&mut self.tags).accessibility_label("Tags").show(ui);
             });
         });
@@ -558,11 +561,14 @@ impl Editor {
             if ui.add(Toggle::new(&mut sound, label).style(&Checkbox)).changed() {
                 rdp.audio = Some(sound);
             }
-            with_picker(ui, scene, Pick::SharedFolder, |ui| {
-                let label = "Folder to share with the desktop";
-                optional_text(ui, label, "None", &mut rdp.shared_folder);
-            });
-            widgets::note(ui, "The server can read, change and delete everything in this folder.");
+            if !scene.is_phone {
+                with_picker(ui, scene, Pick::SharedFolder, |ui| {
+                    let label = "Folder to share with the desktop";
+                    optional_text(ui, label, "None", &mut rdp.shared_folder);
+                });
+                let about = "The server can read, change and delete everything in this folder.";
+                widgets::note(ui, about);
+            }
         }
         field(ui, "Notes", None, |ui| {
             let mut notes = fields.notes.take().unwrap_or_default();
@@ -579,8 +585,13 @@ impl Editor {
         ui.horizontal(|ui| {
             let is_local = self.draft.fields.protocol == Protocol::Local;
             if self.can_test() {
-                let test = Button::new("Test").loading(matches!(self.test, Test::Running));
-                let test = ui.add(test);
+                let test = if scene.is_narrow {
+                    let icon = widgets::icon(ui, Icon::Activity);
+                    Button::icon_only(icon).accessibility_label("Test")
+                } else {
+                    Button::new("Test")
+                };
+                let test = ui.add(test.loading(matches!(self.test, Test::Running)));
                 let hint = "Check that the host answers. Nothing is saved and nobody signs in.";
                 if fastframe_ui::Tooltip::new(hint).show(test).clicked() {
                     self.start_test(scene);

@@ -173,6 +173,7 @@ impl Statistics {
         has_charts: bool,
     ) -> bool {
         let is_wide = ui.available_width() >= WIDE;
+        let is_narrow = scene.is_narrow;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_nothing = self.has_nothing();
@@ -197,7 +198,7 @@ impl Statistics {
                     ui.add_space(6.0);
                 }
                 if !has_nothing {
-                    toggle |= self.gauges(ui, is_wide);
+                    toggle |= self.gauges(ui, is_wide, is_narrow);
                     ui.add_space(6.0);
                 }
                 if ui.available_width() >= NARROW {
@@ -210,13 +211,15 @@ impl Statistics {
     }
 
     /// Returns whether someone clicked them, which is easier than the button.
-    fn gauges(&self, ui: &mut Ui, is_wide: bool) -> bool {
+    fn gauges(&self, ui: &mut Ui, is_wide: bool, is_narrow: bool) -> bool {
         // Not for the keyboard, because the button already is.
         let builder = UiBuilder::new().sense(Sense::CLICK);
         let gauges = ui.scope_builder(builder, |ui| {
             let background = ui.painter().add(Shape::Noop);
             ui.spacing_mut().item_spacing.x = 5.0;
-            for measure in Measure::ALL {
+            // The charts have the network too.
+            let has_room = |measure: &Measure| !is_narrow || *measure != Measure::Network;
+            for measure in Measure::ALL.into_iter().filter(has_room) {
                 gauge(ui, measure, self.history.latest(), is_wide);
                 ui.add_space(13.0);
             }

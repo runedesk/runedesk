@@ -57,8 +57,8 @@ impl Jump {
         let split = front.filter(|tab| pane::can_split(scene, tab)).map(|tab| Self::Split(tab.id));
         let edit = front.and_then(|tab| scene.library.session(&tab.session.id));
         let edit = edit.map(|session| Self::Edit(session.id.clone()));
+        let local = scene.has_shell().then_some(Self::LocalTerminal);
         let others = [
-            Self::LocalTerminal,
             Self::NewSession,
             Self::NewFolder,
             Self::Sessions,
@@ -70,6 +70,7 @@ impl Jump {
             .chain(duplicate)
             .chain(split)
             .chain(edit)
+            .chain(local)
             .chain(others)
             .chain(lock)
             .chain([Self::Shortcuts])
@@ -278,9 +279,10 @@ impl Palette {
         if !self.query.trim().is_empty() {
             return found;
         }
-        let others = Jump::available(scene).filter(|jump| *jump != Jump::LocalTerminal);
-        let first = Entry::Jump(Jump::LocalTerminal);
-        [first].into_iter().chain(found).chain(others.map(Entry::Jump)).collect()
+        let (first, others): (Vec<_>, Vec<_>) =
+            Jump::available(scene).partition(|jump| *jump == Jump::LocalTerminal);
+        let first = first.into_iter().map(Entry::Jump);
+        first.chain(found).chain(others.into_iter().map(Entry::Jump)).collect()
     }
 }
 

@@ -3,6 +3,8 @@
 //! This is separate from storage: it decides whether RuneDesk may show or use a
 //! saved secret, not how that secret is protected on disk.
 
+#[cfg(target_os = "android")]
+pub use super::phone::{can_verify, verify};
 use super::window::ParentWindow;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -146,8 +148,9 @@ fn polkit_failed(message: &str) -> String {
 }
 
 /// macOS asks for a finger where there is a reader, and for the password of the account
-/// otherwise. The dialog belongs to no window.
-#[cfg(target_os = "macos")]
+/// otherwise. iOS does the same with a face and the passcode. The dialog belongs to no
+/// window.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn verify(_window: ParentWindow, reason: &str) -> Result<(), VerifyError> {
     use block2::RcBlock;
     use objc2::runtime::Bool;
@@ -155,10 +158,13 @@ pub fn verify(_window: ParentWindow, reason: &str) -> Result<(), VerifyError> {
     use objc2_local_authentication::{LAContext, LAPolicy};
 
     can_verify()?;
-    // It ends the sentence "RuneDesk is trying to …".
+    // On a Mac it ends the sentence "RuneDesk is trying to …".
     let mut letters = reason.chars();
-    let reason: String =
-        letters.next().into_iter().flat_map(char::to_lowercase).chain(letters).collect();
+    let reason: String = if cfg!(target_os = "macos") {
+        letters.next().into_iter().flat_map(char::to_lowercase).chain(letters).collect()
+    } else {
+        letters.collect()
+    };
     let (answer, answered) = std::sync::mpsc::channel();
     let reply = RcBlock::new(move |is_verified: Bool, error: *mut NSError| {
         let result = if is_verified.as_bool() {
@@ -183,7 +189,7 @@ pub fn verify(_window: ParentWindow, reason: &str) -> Result<(), VerifyError> {
     answered.recv().unwrap_or(Err(VerifyError::Refused))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn can_verify() -> Result<(), VerifyError> {
     use objc2_local_authentication::{LAContext, LAPolicy};
 
@@ -193,33 +199,29 @@ pub fn can_verify() -> Result<(), VerifyError> {
     answer.map_err(|error| refusal(&error))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn refusal(error: &objc2_foundation::NSError) -> VerifyError {
     interpret_refusal(error.code(), &error.localizedDescription().to_string())
 }
 
-/// What macOS says when it did not verify anyone. The codes are those of `LAError`.
-#[cfg(any(target_os = "macos", test))]
+/// What macOS and iOS say when they did not verify anyone. The codes are those of `LAError`.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn interpret_refusal(code: isize, message: &str) -> VerifyError {
     match code {
         -1 => VerifyError::Refused,
         // By the person, by the system because another window came to the front, or by us.
         -2 | -4 | -9 => VerifyError::Canceled,
+        -5 if cfg!(target_os = "ios") => VerifyError::Unavailable(
+            "Set a passcode in the settings of this device to verify it is you.".to_owned(),
+        ),
         -5 => VerifyError::Unavailable(
             "Give your account on this Mac a password to verify it is you.".to_owned(),
         ),
-        _ => VerifyError::NotNow(format!("macOS could not verify you: {message}")),
+        _ => {
+            let system = if cfg!(target_os = "ios") { "iOS" } else { "macOS" };
+            VerifyError::NotNow(format!("{system} could not verify you: {message}"))
+        }
     }
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub fn verify(_window: ParentWindow, _reason: &str) -> Result<(), VerifyError> {
-    can_verify()
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub fn can_verify() -> Result<(), VerifyError> {
-    Err(VerifyError::Unavailable("This system is not supported yet.".to_owned()))
 }
 
 #[cfg(test)]

@@ -79,6 +79,10 @@ impl Sessions {
 
     /// The screen came to the front, and whatever had the keyboard is gone.
     pub fn take_keyboard(&mut self, scene: &Scene) {
+        if scene.is_phone {
+            // The search would open the keyboard, which covers half of the list.
+            self.focus = Some(Focus::List);
+        }
         let place = if scene.library.sessions.is_empty() { Focus::Search } else { Focus::List };
         self.focus.get_or_insert(place);
     }
@@ -151,6 +155,10 @@ impl Sessions {
         }
 
         if self.details && self.selected_session().is_some() {
+            if scene.is_narrow {
+                egui::CentralPanel::default().show(ui, |ui| self.details(ui, scene));
+                return;
+            }
             egui::Panel::right("session-details")
                 .default_size(300.0)
                 .size_range(260.0..=420.0)
@@ -272,14 +280,17 @@ impl Sessions {
                 0 => "Filters".to_owned(),
                 active => format!("Filters ({active})"),
             };
-            let search = Input::search(&mut self.query)
+            let mut search = Input::search(&mut self.query)
                 .id(search_id())
                 .placeholder("Search sessions or commands…")
                 .accessibility_label("Search sessions or commands")
-                .end_text(ui.ctx().format_shortcut(&keys::shortcut(Command::Search).unwrap()))
                 .width(widgets::width_before_buttons(ui))
-                .select_all(self.focus == Some(Focus::Search))
-                .show(ui);
+                .select_all(self.focus == Some(Focus::Search));
+            if !scene.is_narrow {
+                let shortcut = keys::shortcut(Command::Search).unwrap();
+                search = search.end_text(ui.ctx().format_shortcut(&shortcut));
+            }
+            let search = search.show(ui);
             self.search_field = Some(search.response.id);
             if self.focus == Some(Focus::Search) {
                 self.focus = None;
@@ -290,10 +301,13 @@ impl Sessions {
                 self.keep_selection_valid(scene);
             }
             let buttons = ui.scope(|ui| {
-                let filters = Button::new(filter_label)
-                    .icon(widgets::icon(ui, Icon::Filter))
-                    .selected(self.filter.is_active());
-                let filters = ui.add(filters);
+                let icon = widgets::icon(ui, Icon::Filter);
+                let filters = if scene.is_narrow {
+                    Button::icon_only(icon).accessibility_label(filter_label)
+                } else {
+                    Button::new(filter_label).icon(icon)
+                };
+                let filters = ui.add(filters.selected(self.filter.is_active()));
                 Menu::new().show(&filters, |menu| self.filter_menu(menu, scene));
                 if !scene.library.folders.is_empty() {
                     self.folders_button(ui, scene);
@@ -326,8 +340,8 @@ impl Sessions {
         menu.checkbox("Favorites", &mut filter.favorites);
         menu.checkbox("Recently used", &mut filter.recent);
         menu.separator();
-        for protocol in Protocol::ALL {
-            choice(menu, protocol.as_str(), *protocol, &mut filter.protocol);
+        for protocol in scene.protocols() {
+            choice(menu, protocol.as_str(), protocol, &mut filter.protocol);
         }
         if !scene.library.folders.is_empty() {
             menu.submenu("Folder", |menu| {
@@ -437,7 +451,7 @@ impl Sessions {
         let Some(session) = scene.library.session(id) else { return };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         // Rows are not tab stops: the list is one, and the arrows move inside it.
-        let row = ui.interact(rect, list_id().with(id), Sense::CLICK | Sense::DRAG);
+        let row = ui.interact(rect, list_id().with(id), row_sense(scene));
         let selected = self.selected_session().as_ref() == Some(id);
         let state = scene.live_state(id);
         let theme = tokens(ui.ctx());
@@ -460,7 +474,8 @@ impl Sessions {
             self.selected = Some(Entry::Session(id.clone()));
             list.request_focus();
         }
-        if row.double_clicked() {
+        let is_opened = if scene.is_phone { row.clicked() } else { row.double_clicked() };
+        if is_opened {
             scene.actions.push(Action::Connect(id.clone()));
         }
         if row.secondary_clicked() {
@@ -494,7 +509,7 @@ impl Sessions {
     fn folder_row(&mut self, ui: &mut Ui, scene: &mut Scene, name: &str, list: &Response) {
         let Some(folder) = scene.library.folder(name) else { return };
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        let row = ui.interact(rect, list_id().with(("folder", name)), Sense::CLICK | Sense::DRAG);
+        let row = ui.interact(rect, list_id().with(("folder", name)), row_sense(scene));
         let entry = Entry::Folder(name.to_owned());
         if row.drag_started() {
             self.dragged = Some(entry.clone());
@@ -699,7 +714,7 @@ impl Sessions {
             if menu.item(open).clicked() {
                 scene.actions.push(Action::Connect(id.clone()));
             }
-            if fields.opens_in_viewer() && menu.item(widgets::open_viewer()).clicked() {
+            if scene.opens_in_viewer(fields) && menu.item(widgets::open_viewer()).clicked() {
                 scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port));
             }
             let details =
@@ -814,6 +829,11 @@ impl Sessions {
 
 fn menu_id() -> Id {
     Id::unique("session-menu")
+}
+
+/// A finger that moves scrolls the list, so nobody can drag a row with it.
+fn row_sense(scene: &Scene) -> Sense {
+    if scene.is_phone { Sense::CLICK } else { Sense::CLICK | Sense::DRAG }
 }
 
 fn is_over(ui: &Ui, row: Rect) -> bool {
@@ -1004,7 +1024,8 @@ fn empty_library(ui: &mut Ui, scene: &mut Scene) {
 /// Creates a session, or brings some in from elsewhere.
 fn new_session_button(ui: &mut Ui, scene: &mut Scene) {
     let color = tokens(ui.ctx()).primary.foreground;
-    let new = Button::primary("New session").icon(Icon::Plus.image(color, 16.0));
+    let text = if scene.is_narrow { "New" } else { "New session" };
+    let new = Button::primary(text).icon(Icon::Plus.image(color, 16.0));
     let new = DropdownButton::split(new).menu_label("New folder or import").show(ui, |menu| {
         if menu.item("New folder…").clicked() {
             scene.actions.push(Action::AskFolder(FolderDialog::create(None)));

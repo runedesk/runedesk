@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::os::OperatingSystem;
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, SafeAreaInsets, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use runedesk::connector::connector;
@@ -25,6 +25,7 @@ use runedesk::platform::paths::AppPaths;
 use runedesk::platform::security_key::{SecurityKeyError, SecurityKeys};
 use runedesk::platform::verify::{CanVerify, Verify, VerifyError};
 use runedesk::platform::window::ParentWindow;
+use runedesk::rdp::Operation;
 use runedesk::runtime::{Connect, Connections, Connector, Input, Mailbox, Progress};
 use runedesk::store::{ImportPlan, Library, SecretRef, Store};
 use runedesk::ui::{App, Event, Now, OpenViewer, Services};
@@ -54,6 +55,8 @@ pub struct Options {
     pub os: OperatingSystem,
     pub size: Vec2,
     pub scale: f32,
+    /// The edges that a phone covers with its own things.
+    pub covered: SafeAreaInsets,
     /// Whether the test takes pictures, which needs a graphics device.
     pub draws: bool,
     pub verify: Verify,
@@ -80,6 +83,7 @@ impl Default for Options {
             os: OperatingSystem::Windows,
             size: Vec2::new(1024.0, 640.0),
             scale: 1.0,
+            covered: SafeAreaInsets::default(),
             draws: false,
             verify: |_, _| Ok(()),
             can_verify: || Ok(()),
@@ -195,6 +199,7 @@ impl Desktop {
             hand_over.send(services.mailbox.clone()).unwrap();
             App::new(&context.egui_ctx, services)
         });
+        window.input_mut().safe_area_insets = Some(options.covered);
         window.run_ok();
         let mut desktop = Self {
             window,
@@ -772,6 +777,27 @@ impl Desktop {
 
 /// The name of a picture, and how to get to what it shows.
 pub type Scene = (&'static str, fn() -> Options, fn(&mut Desktop));
+
+/// What a remote desktop hears, in a few letters.
+pub fn described(operation: Operation) -> String {
+    let code = |key: ironrdp_input::Scancode| {
+        let (extended, code) = key.as_u8();
+        format!("{}{code:02X}", if extended { "E0 " } else { "" })
+    };
+    match operation {
+        Operation::KeyPressed(key) => format!("{} down", code(key)),
+        Operation::KeyReleased(key) => format!("{} up", code(key)),
+        Operation::MouseMove(at) => format!("at {},{}", at.x, at.y),
+        Operation::MouseButtonPressed(button) => format!("{button:?} down"),
+        Operation::MouseButtonReleased(button) => format!("{button:?} up"),
+        Operation::WheelRotations(turn) if turn.is_vertical => {
+            format!("wheel {}", turn.rotation_units)
+        }
+        Operation::WheelRotations(turn) => format!("tilt {}", turn.rotation_units),
+        Operation::UnicodeKeyPressed(letter) => format!("{letter} down"),
+        Operation::UnicodeKeyReleased(letter) => format!("{letter} up"),
+    }
+}
 
 /// Draws each scene into a file for people to look at.
 pub fn draw(scenes: Vec<Scene>) {

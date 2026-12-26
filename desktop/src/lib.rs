@@ -19,6 +19,7 @@ pub mod screen;
 pub mod search;
 pub mod ssh;
 pub mod ssh_config;
+pub mod start;
 pub mod store;
 pub mod terminal;
 pub mod trust;

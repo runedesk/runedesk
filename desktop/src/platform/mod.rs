@@ -2,9 +2,12 @@
 
 pub mod files;
 pub mod fonts;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod instance;
 pub mod keyboard;
 pub mod paths;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub mod phone;
 pub mod rights;
 pub mod security_key;
 pub mod shell;

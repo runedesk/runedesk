@@ -19,6 +19,7 @@ mod naming;
 mod palette;
 mod pane;
 mod passkey;
+mod phone;
 mod prompt;
 mod rows;
 mod secret_field;
@@ -37,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use egui::{Context, Popup, Ui, ViewportCommand};
+use egui::{Context, Popup, Ui, UiBuilder, ViewportCommand};
 use fastframe_ui::{
     AlertDialog, AlertDialogAction, Notification, NotificationId, NotificationPlacement,
     NotificationSettings, Notifications,
@@ -228,6 +229,9 @@ struct Scene<'a> {
     fonts: &'a Fonts,
     /// Where RuneDesk keeps everything.
     data: &'a Path,
+    is_phone: bool,
+    /// Whether there is only room for one thing beside another.
+    is_narrow: bool,
     /// Whether a dialog has the keyboard, so the screens behind it do not.
     dialog: bool,
     /// Whether a remote desktop has the keyboard after this pass.
@@ -247,6 +251,22 @@ impl<'a> Scene<'a> {
     /// Whether someone wants RuneDesk to lock, and could open it again.
     fn can_lock(&self) -> bool {
         self.vault.locks_app && self.cannot_lock.is_none()
+    }
+
+    /// Whether there is a shell here for people. A phone has none.
+    fn has_shell(&self) -> bool {
+        !self.is_phone
+    }
+
+    /// The kinds of sessions that this device can have.
+    fn protocols(&self) -> Vec<Protocol> {
+        let can_have = |protocol: &Protocol| self.has_shell() || *protocol != Protocol::Local;
+        Protocol::ALL.iter().copied().filter(can_have).collect()
+    }
+
+    /// Whether another program here can open the desktop too.
+    fn opens_in_viewer(&self, fields: &SessionFields) -> bool {
+        !self.is_phone && fields.opens_in_viewer()
     }
 
     /// The state of a session, if it has a tab. Of several, the liveliest counts.
@@ -392,6 +412,8 @@ struct Core {
     /// Keeps this version, after an update to it. It waits until the library has opened.
     keep: Option<Job>,
     window: ParentWindow,
+    is_phone: bool,
+    is_narrow: bool,
 }
 
 enum Shelf {
@@ -420,6 +442,8 @@ impl Core {
             updating: &self.updating,
             fonts: &self.fonts,
             data: &self.services.data,
+            is_phone: self.is_phone,
+            is_narrow: self.is_narrow,
             dialog: false,
             on_desktop: false,
             now: now.millis,
@@ -812,6 +836,9 @@ impl Screens {
 
     fn show(&mut self, ui: &mut Ui, scene: &mut Scene) {
         scene.dialog = self.has_dialog(scene);
+        if scene.is_phone {
+            self.go_back(ui.ctx(), scene);
+        }
         if !scene.dialog {
             self.shortcuts(ui.ctx(), scene);
         }
@@ -849,10 +876,30 @@ impl Screens {
         self.listing = false;
         self.panes.tidy(ui.ctx(), scene);
         let is_covered = self.passkey.is_some() || self.lock_screen.has_dialog();
+        if scene.is_phone && phone::goes_back(ui.ctx(), is_covered) {
+            phone::leave(ui.ctx());
+        }
         self.lock_screen.show(ui, scene, is_covered);
         self.lock_screen.dialogs(ui.ctx(), scene);
         if let Some(passkey) = &mut self.passkey {
             passkey.show(ui.ctx(), scene);
+        }
+    }
+
+    /// Goes where the Back button of a phone leads: out of what is in front, to the list
+    /// of sessions, and from there to what was on the screen before RuneDesk.
+    fn go_back(&mut self, ctx: &Context, scene: &mut Scene) {
+        let page = scene.visible_page();
+        let is_form = page == Some(Page::Sessions) && self.editor.is_some();
+        if !phone::goes_back(ctx, scene.dialog || is_form) || self.panes.hide_drawer(scene) {
+            return;
+        }
+        if page != Some(Page::Sessions) {
+            scene.actions.push(Action::Show(Page::Sessions));
+        } else if self.sessions.details {
+            self.sessions.toggle_details();
+        } else {
+            phone::leave(ctx);
         }
     }
 
@@ -1019,6 +1066,8 @@ impl App {
             updating: Updating::default(),
             keep,
             window: ParentWindow(0),
+            is_phone: false,
+            is_narrow: false,
         };
         core.check_verification();
         Self { core, screens, has_focus: false }
@@ -1209,7 +1258,8 @@ impl App {
                 }
                 self.core.look_for_fonts(&library.settings.terminal_font);
                 if !matches!(self.core.shelf, Shelf::Open(_)) {
-                    if library.is_empty() {
+                    // No older RuneDesk ran on phones, so nobody has anything to bring along.
+                    if library.is_empty() && !self.core.is_phone {
                         self.show_welcome();
                     }
                     if vault.locked {
@@ -1755,6 +1805,11 @@ impl eframe::App for App {
     /// apart from the raw focus.
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.core.window = ParentWindow::of(frame);
+        let is_phone = phone::is_phone(ctx);
+        if std::mem::replace(&mut self.core.is_phone, is_phone) != is_phone {
+            phone::expect_fingers(ctx);
+        }
+        self.core.is_narrow = phone::is_narrow(ctx);
         let mut copied = Vec::new();
         while let Ok(event) = self.core.services.inbox.try_recv() {
             match event {
@@ -1778,6 +1833,15 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+        // Without the edges that a phone or its keyboard covers.
+        let clear = UiBuilder::new().max_rect(ui.ctx().content_rect());
+        ui.scope_builder(clear, |ui| self.show(ui, frame));
+    }
+}
+
+impl App {
+    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.notice_activity(ui.ctx());
         self.clipboard_read(ui.ctx());
         let raw_keys = std::mem::take(&mut self.core.raw_keys);

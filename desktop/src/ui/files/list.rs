@@ -15,7 +15,7 @@ use crate::model::Millis;
 use crate::ui::icons::Icon;
 use crate::ui::keys::{self, Command};
 use crate::ui::rows::Rows;
-use crate::ui::widgets;
+use crate::ui::{phone, widgets};
 use crate::workspace::TabId;
 
 pub const ROW: f32 = 32.0;
@@ -276,7 +276,7 @@ impl List {
             list.request_focus();
             Menu::open_at(ui.ctx(), menu_id(tab), columns.menu.left_bottom());
         }
-        row.double_clicked()
+        row.double_clicked() || phone::is_phone(ui.ctx()) && row.clicked()
     }
 
     /// The button for the menu of a row. It is not a tab stop.

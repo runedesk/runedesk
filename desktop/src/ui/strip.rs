@@ -25,6 +25,9 @@ pub fn show(ui: &mut Ui, scene: &mut Scene) {
     let page = scene.page;
     let theme = tokens(ui.ctx());
     let front = scene.workspace.focused().and_then(|tab| scene.workspace.strip_entry(tab.id));
+    // A phone shows the time above it.
+    let above = ui.ctx().viewport_rect().with_max_y(ui.max_rect().top());
+    ui.painter().rect_filled(above, 0.0, theme.sidebar.background);
     let frame = egui::Frame::new()
         .fill(theme.sidebar.background)
         .inner_margin(egui::Margin::symmetric(8, 0));
@@ -32,16 +35,16 @@ pub fn show(ui: &mut Ui, scene: &mut Scene) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let selected = front.is_none() && page == Page::Sessions;
-            if page_button(ui, Icon::Terminal, "Sessions", selected) {
+            if page_button(ui, scene, Icon::Terminal, "Sessions", selected) {
                 scene.actions.push(Action::Show(Page::Sessions));
             }
             ui.separator();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let selected = front.is_none() && page == Page::Settings;
-                if page_button(ui, Icon::Settings, "Settings", selected) {
+                if page_button(ui, scene, Icon::Settings, "Settings", selected) {
                     scene.actions.push(Action::Show(Page::Settings));
                 }
-                if scene.can_lock() && page_button(ui, Icon::Lock, "Lock", false) {
+                if scene.can_lock() && page_button(ui, scene, Icon::Lock, "Lock", false) {
                     scene.actions.push(Action::Lock);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -52,9 +55,14 @@ pub fn show(ui: &mut Ui, scene: &mut Scene) {
     });
 }
 
-fn page_button(ui: &mut Ui, icon: Icon, name: &str, selected: bool) -> bool {
-    let button = Button::ghost(name).small().icon(widgets::icon(ui, icon)).selected(selected);
-    ui.add(button).clicked()
+fn page_button(ui: &mut Ui, scene: &Scene, icon: Icon, name: &str, selected: bool) -> bool {
+    let icon = widgets::icon(ui, icon);
+    let button = if scene.is_narrow {
+        Button::icon_only(icon).accessibility_label(name.to_owned())
+    } else {
+        Button::ghost(name).icon(icon)
+    };
+    ui.add(button.small().selected(selected)).clicked()
 }
 
 fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {

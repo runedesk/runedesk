@@ -16,20 +16,12 @@ base64 = "0.22"
 bytes = "1"
 cbc = { version = "0.2", features = ["alloc"] }
 ciborium = "0.2"
-# Without `clipboard` and `links`, copying and opening links silently do nothing.
-eframe = { version = "0.38", default-features = false, features = [
-    "accesskit",
-    "clipboard",
-    "glow",
-    "links",
-    "wayland",
-    "x11",
-] }
+# Without `links`, opening links silently does nothing. Each system adds its own features below.
+eframe = { version = "0.38", default-features = false, features = ["links"] }
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
 fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", default-features = false }
 fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
-fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["reqwest"] }
@@ -75,7 +67,6 @@ polling = "3"
 raw-window-handle = "0.6"
 # Asks GitHub for new versions, with the certificates and the proxy of the system.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
-rfd = "0.18"
 # `ring` builds without NASM and CMake. Listing features keeps the default backend out.
 russh = { version = "=0.67.1", default-features = false, features = [
     "cipher-aes-ctr",
@@ -107,6 +98,81 @@ ulid = "1"
 # The version that eframe uses. Only its window events have scan codes.
 winit = { version = "0.30", default-features = false }
 zeroize = "1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Without `clipboard`, copying silently does nothing. Phones have a clipboard of their own.
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "glow",
+    "wayland",
+    "x11",
+] }
+fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
+rfd = "0.18"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "2"
+# `accesskit` would need Google's GameActivity.
+eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "glow"] }
+jiff = { version = "1", default-features = false, features = ["tzdb-concatenated"] }
+jni = "0.21"
+keyring-core = "1"
+log = "0.4"
+rustls-native-certs = "0.8"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+block2 = "0.6"
+# There is no OpenGL that `glow` could use.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu"] }
+keyring-core = "1"
+log = "0.4"
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "NSURL",
+    "NSValue",
+    "block2",
+    "objc2-core-foundation",
+    "std",
+] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = [
+    "LAContext",
+    "LAError",
+    "block2",
+    "std",
+] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "UIAlertController",
+    "UIApplication",
+    "UIDocumentPickerViewController",
+    "UIGeometry",
+    "UIInterface",
+    "UIPasteboard",
+    "UIResponder",
+    "UIScreen",
+    "UITraitCollection",
+    "UIView",
+    "UIViewController",
+    "UIWindow",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-uniform-type-identifiers",
+    "std",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = [
+    "UTCoreTypes",
+    "UTType",
+    "std",
+] }
+# iOS does not let programs read the certificates it trusts.
+webpki-root-certs = "1"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6"
