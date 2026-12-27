@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::connector::connector;
 use crate::librarian::{self, Desk, OpenVault};
 use crate::model::Millis;
-use crate::platform::files::pick_local;
+use crate::platform::files::{pick, pick_local};
 use crate::platform::fonts;
 use crate::platform::keyboard::{RawKeys, lock_keys};
 use crate::platform::paths::{self, AppPaths};
@@ -65,6 +65,7 @@ pub fn services(
         verify,
         can_verify,
         security_keys,
+        pick: Box::new(pick),
         pick_local: Box::new(pick_local),
         raw_keys,
         lock_keys,

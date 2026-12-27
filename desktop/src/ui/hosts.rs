@@ -36,7 +36,7 @@ struct Host {
 
 /// Reads the file without running or resolving anything in it.
 pub fn read_config(path: &Path, home: &Path) -> Result<ConfigPreview, String> {
-    let text = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let text = std::fs::read(path).map_err(|error| format!("This file cannot be read: {error}"))?;
     Ok(ConfigPreview::parse(&String::from_utf8_lossy(&text), home))
 }
 
@@ -59,17 +59,20 @@ impl HostImport {
     pub fn show(&mut self, ctx: &Context, scene: &mut Scene) -> bool {
         let mut open = true;
         let mut done = false;
-        let path = self.path.display().to_string();
+        let path = match self.path.file_name() {
+            // The rest is the folder of a copy, which nobody knows.
+            Some(name) if scene.is_phone => Path::new(name).display(),
+            _ => self.path.display(),
+        };
+        let path = path.to_string();
         Dialog::new("import-hosts").title("Import SSH config").width(600.0).show(
             ctx,
             &mut open,
             |ui| {
-                ui.horizontal(|ui| {
-                    if ui.add(Button::new("Choose another file…").small()).clicked() {
-                        scene.actions.push(Action::Pick(Pick::SshConfig));
-                    }
-                    widgets::note(ui, path);
-                });
+                widgets::note(ui, path);
+                if ui.add(Button::new("Choose another file…").small()).clicked() {
+                    scene.actions.push(Action::Pick(Pick::SshConfig));
+                }
                 ui.add_space(8.0);
                 match &mut self.state {
                     State::Reading => _ = widgets::note(ui, "Reading…"),

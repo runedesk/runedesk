@@ -24,7 +24,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 use parking_lot::Mutex;
 use winit::event_loop::EventLoop;
 
-use super::files::{Local, Pick, free};
+use super::files::{Answer, Local, Pick, free};
 use super::keyboard::{RawKeys, WithRawKeys};
 use super::paths::{self, AppPaths};
 use crate::crash;
@@ -192,10 +192,8 @@ pub fn pick_local<W>(_window: &W, which: Local, answer: Answer) {
     }
 }
 
-type Answer = Box<dyn FnOnce(Option<PathBuf>) + Send>;
-
 /// Works like the one for computers.
-pub fn pick<W>(_window: &W, what: Pick, answer: impl FnOnce(Option<PathBuf>) + Send + 'static) {
+pub fn pick<W>(_window: &W, what: Pick, answer: Answer) {
     system::choose(Box::new(move |path| {
         answer(path.and_then(|path| match what {
             // The session needs it every time, and copies do not last.

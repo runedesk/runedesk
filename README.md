@@ -29,7 +29,7 @@ Every server has to be trusted once, by its fingerprint. A key that changes bloc
 | Windows 10 and 11, x64 | All tests pass on Windows 11. Nobody has tried Windows 10 |
 | Ubuntu 22.04, Debian 12, Fedora 36, Arch or newer, x86_64 | All tests pass on Ubuntu 22.04, and each package installs and opens its window. Nobody has used it on a real desktop yet |
 | macOS 11 or newer, Apple and Intel processors | An experiment: it opens on Macs with both processors, but nobody has used it on one yet. Without passkeys and security keys |
-| Android 11 or newer, 64 bit | An experiment: it opens on Android 11 and 16 in an emulator, but nobody has used it on a real device yet. [What is different there](docs/design.md#runedesk-on-a-phone-or-tablet) |
+| Android 11 or newer, 64 bit | An experiment: it opens on Android 11 and 16 in an emulator and on a first real phone, but has hardly been used there yet. [What is different there](docs/design.md#runedesk-on-a-phone-or-tablet) |
 | iPhone and iPad with iOS 15 or newer | An experiment too: it opens in the simulator. It is not in the App Store, so you have to sign it yourself |
 
 [What nobody has proven yet](docs/design.md#what-nobody-has-proven-yet) lists the gaps. The largest ones: Windows Hello and real security keys, Wayland, and most things on a Mac or a phone.

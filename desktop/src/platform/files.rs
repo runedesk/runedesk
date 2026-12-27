@@ -31,13 +31,12 @@ pub enum Local {
     New(String),
 }
 
+/// Hears of the choice, or `None` when it was canceled.
+pub type Answer = Box<dyn FnOnce(Option<PathBuf>) + Send>;
+
 /// Asks for a file that goes to a server or comes from one. Works like [`pick`].
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn pick_local<W: HasWindowHandle + HasDisplayHandle>(
-    window: &W,
-    which: Local,
-    answer: Box<dyn FnOnce(Option<PathBuf>) + Send>,
-) {
+pub fn pick_local<W: HasWindowHandle + HasDisplayHandle>(window: &W, which: Local, answer: Answer) {
     let dialog = rfd::FileDialog::new().set_parent(window);
     std::thread::spawn(move || {
         answer(match which {
@@ -49,14 +48,9 @@ pub fn pick_local<W: HasWindowHandle + HasDisplayHandle>(
     });
 }
 
-/// Opens a picker in front of the window and reports the choice, or `None`
-/// when it was canceled. Returns at once.
+/// Opens a picker in front of the window and reports the choice. Returns at once.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn pick<W: HasWindowHandle + HasDisplayHandle>(
-    window: &W,
-    what: Pick,
-    answer: impl FnOnce(Option<PathBuf>) + Send + 'static,
-) {
+pub fn pick<W: HasWindowHandle + HasDisplayHandle>(window: &W, what: Pick, answer: Answer) {
     let title = match what {
         Pick::KeyFile => "Choose a private key",
         Pick::LegacyProfile => "Choose a RuneDesk 0.1 profile",

@@ -51,7 +51,7 @@ use crate::model::{
     Accent, CredentialId, Millis, Passkey, Protocol, Session, SessionFields, SessionId, Settings,
     Theme,
 };
-use crate::platform::files::{Local, Pick, pick};
+use crate::platform::files::{Answer as Chosen, Local, Pick};
 use crate::platform::fonts::{FindFonts, Found};
 use crate::platform::keyboard::{Claim, LockKeys, RawKey, RawKeys};
 use crate::platform::security_key::{SecurityKeyError, SecurityKeys};
@@ -338,9 +338,11 @@ pub struct Now {
     pub millis: Millis,
 }
 
-/// Asks for a file on this computer and passes on the choice, or `None` if
-/// there was none. It returns at once.
-pub type PickLocal = Box<dyn Fn(&eframe::Frame, Local, Box<dyn FnOnce(Option<PathBuf>) + Send>)>;
+/// Asks for a file on this computer that RuneDesk reads or uses. It returns at once.
+pub type PickFile = Box<dyn Fn(&eframe::Frame, Pick, Chosen)>;
+
+/// Works the same for a file that goes to a server or comes from one.
+pub type PickLocal = Box<dyn Fn(&eframe::Frame, Local, Chosen)>;
 
 /// Opens the desktop at a host and port in another program, or says why not.
 pub type OpenViewer = Box<dyn Fn(&str, u16) -> Result<(), String>>;
@@ -360,6 +362,7 @@ pub struct Services {
     /// Whether that prompt can work on this computer.
     pub can_verify: CanVerify,
     pub security_keys: SecurityKeys,
+    pub pick: PickFile,
     pub pick_local: PickLocal,
     /// What someone types on a remote desktop.
     pub raw_keys: RawKeys,
@@ -460,6 +463,12 @@ impl Core {
     fn in_background(&self, work: impl FnOnce() -> Event + Send + 'static) {
         let mailbox = self.services.mailbox.clone();
         self.services.runtime.spawn_blocking(move || mailbox.send(work()));
+    }
+
+    fn pick(&self, frame: &eframe::Frame, what: Pick) {
+        let mailbox = self.services.mailbox.clone();
+        let answer = move |path| mailbox.send(Event::Picked(what, path));
+        (self.services.pick)(frame, what, Box::new(answer));
     }
 
     /// Looks for the font that the terminals should have.
@@ -1712,10 +1721,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
             }
             Action::StopConnecting(connection) => core.stop_connecting(connection),
-            Action::Pick(what) => {
-                let mailbox = core.services.mailbox.clone();
-                pick(frame, what, move |path| mailbox.send(Event::Picked(what, path)));
-            }
+            Action::Pick(what) => core.pick(frame, what),
             Action::PickFor(connection, remote) => {
                 let which = match &remote {
                     Remote::UploadTo(_) => Local::Existing,
@@ -1736,7 +1742,12 @@ impl App {
             Action::ReadProfile(path) => self.read_profile(path),
             Action::ImportSshConfig => {
                 let config = core.services.home.join(".ssh").join("config");
-                self.read_config(config);
+                if config.is_file() {
+                    self.read_config(config);
+                } else {
+                    // It is somewhere else, as always on a phone.
+                    core.pick(frame, Pick::SshConfig);
+                }
             }
             Action::Lock => self.lock(),
             Action::Unlock => self.verify(Purpose::Unlock),

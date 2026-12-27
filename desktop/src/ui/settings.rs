@@ -169,7 +169,7 @@ impl SettingsPage {
             scene.data.display()
         );
         widgets::note(ui, place);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.add(Button::new("Keyboard shortcuts").small()).clicked() {
                 scene.actions.push(Action::ShowShortcuts);
             }

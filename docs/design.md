@@ -274,7 +274,7 @@ The same program is built for the Mac as well. It opens on Macs with both proces
 
 ## RuneDesk on a phone or tablet
 
-The same program runs on Android 11 or newer and on iPhones and iPads with iOS 15 or newer. So a phone has the same library, connections and settings, and a change for computers is one for phones too. It opens on emulators, but **nobody has used it on a real device yet**, so it is an experiment.
+The same program runs on Android 11 or newer and on iPhones and iPads with iOS 15 or newer. So a phone has the same library, connections and settings, and a change for computers is one for phones too. It opens on emulators and on a first real Android phone, but **has hardly been used on real devices yet**, so it is an experiment.
 
 - **A tap opens a session**, because nobody taps twice on a phone. A long touch opens the menu that the right button opens elsewhere. Dragging scrolls, so sessions get into another folder with their menu, and keep the order that they have.
 - **A row of keys sits below each terminal**: Esc, Tab, Ctrl, Alt, Paste, the arrows, and what a keyboard on a screen hides or lacks. Ctrl and Alt count for the next key. The button at its end hides the keyboard or brings it back.
@@ -286,6 +286,7 @@ The same program runs on Android 11 or newer and on iPhones and iPads with iOS 1
 - **The system can stop RuneDesk while another app is in front.** iOS pauses it after a few seconds, and Android can end it when it needs the memory. Connections do not last long then. RuneDesk does not ask for the right to run in the background. Android 11 also starts it again when someone switches between gestures and buttons.
 - Saved secrets are in the keychain of iOS, or encrypted with a key that never leaves the Keystore of an Android device. So Android makes no backup of RuneDesk: the library would come back without its secrets.
 - Fingerprint, face or the code of the device verify people.
+- A phone has no SSH config of its own, so an import asks for the file. So does one on a computer without `~/.ssh/config`.
 - A chosen key file is copied to where only RuneDesk can read it, because an app does not get to keep the place of a file. Downloads go to Downloads on Android, and into the folder RuneDesk in the Files app on an iPhone.
 - **An app cannot replace itself**, so RuneDesk says when there is a new version and how to install it. The rule about the signature of the maintainer holds there too.
 - For the iPhone, the app has no signature. Whoever installs it signs it with their own account at Apple, for example with AltStore or Sideloadly. With a free account that lasts seven days at a time. The App Store and TestFlight need a paid account for RuneDesk.

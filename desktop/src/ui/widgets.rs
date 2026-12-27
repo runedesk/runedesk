@@ -143,15 +143,28 @@ pub fn entry(
     action: &str,
     enabled: bool,
 ) -> (Response, bool) {
+    // A phone has no room for both beside each other.
+    let is_narrow = phone::is_narrow(ui.ctx());
+    let height = if is_narrow { 40.0 } else { 24.0 };
     // From the right, so a long name gives way to the button.
     let row = Layout::right_to_left(Align::Center);
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 24.0), row, |ui| {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), row, |ui| {
         let button = ui.add(Button::ghost(action).small().disabled(!enabled));
         set_name(&button, &format!("{action} {}", name.text()));
-        let about = note(ui, about);
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add(Label::new(name).truncate());
-        });
+        let about = if is_narrow {
+            let lines = ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(Label::new(name).truncate());
+                note(ui, about)
+            });
+            lines.inner
+        } else {
+            let about = note(ui, about);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(name).truncate());
+            });
+            about
+        };
         (about, button.clicked())
     })
     .inner
@@ -249,7 +262,7 @@ pub fn column<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn width_before_buttons(ui: &Ui) -> f32 {
     let buttons: f32 =
         ui.data(|data| data.get_temp(ui.scope_id().with("buttons"))).unwrap_or(300.0);
-    (ui.available_width() - buttons - ui.spacing().item_spacing.x).max(140.0)
+    (ui.available_width() - buttons - ui.spacing().item_spacing.x).max(80.0)
 }
 
 pub fn remember_buttons(ui: &Ui, width: f32) {

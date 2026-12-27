@@ -175,7 +175,7 @@ fn show_preview(ui: &mut Ui, preview: &Preview, scene: &mut Scene) -> Option<Ste
     let Preview { path, plan, summary } = preview;
     widgets::heading(ui, "Ready to import");
     widgets::note(ui, path.display().to_string());
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (count, name) in [(summary.ssh, "SSH"), (summary.rdp, "RDP"), (summary.sftp, "SFTP")] {
             ui.add(Tag::new(format!("{count} {name}")));
         }

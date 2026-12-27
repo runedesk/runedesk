@@ -189,7 +189,7 @@ impl Logins {
         ui.spacing_mut().item_spacing.y = 8.0;
         let (id, fields) = (&login.id, &login.fields);
         if let Some(identifier) = &fields.identifier {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(identifier).monospace());
                 if widgets::icon_button(ui, Icon::Copy, "Copy identifier", None).clicked() {
                     scene.actions.push(Action::Copy(identifier.clone()));

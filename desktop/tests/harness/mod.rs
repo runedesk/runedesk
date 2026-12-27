@@ -18,7 +18,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use runedesk::connector::connector;
 use runedesk::librarian::{self, OpenVault};
-use runedesk::platform::files::Local;
+use runedesk::platform::files::{Answer, Local, Pick};
 use runedesk::platform::fonts::{FindFonts, Found};
 use runedesk::platform::keyboard::{LockKeys, RawKeys};
 use runedesk::platform::paths::AppPaths;
@@ -115,13 +115,14 @@ impl Options {
 type Inboxes = Arc<Mutex<Vec<(ConnectionId, UnboundedReceiver<Input>)>>>;
 
 /// The open file pickers: what each is for, and who waits for the choice.
-type Pickers = Arc<Mutex<Vec<(Local, Box<dyn FnOnce(Option<PathBuf>) + Send>)>>>;
+type Pickers<T> = Arc<Mutex<Vec<(T, Answer)>>>;
 
 pub struct Desktop {
     pub window: Harness<'static, App>,
     connects: Arc<Mutex<Vec<Connect>>>,
     inboxes: Inboxes,
-    pickers: Pickers,
+    pickers: Pickers<Local>,
+    own_pickers: Pickers<Pick>,
     /// How far the test moved the clock, in milliseconds.
     skipped: Arc<AtomicU64>,
     pub raw_keys: RawKeys,
@@ -174,6 +175,7 @@ impl Desktop {
             connects: Arc::default(),
             inboxes: Arc::default(),
             pickers: Arc::default(),
+            own_pickers: Arc::default(),
             skipped: Arc::default(),
             raw_keys: RawKeys::default(),
             viewer: options.viewer,
@@ -183,6 +185,7 @@ impl Desktop {
         };
         let (connects, skipped) = (parts.connects.clone(), parts.skipped.clone());
         let (inboxes, pickers) = (parts.inboxes.clone(), parts.pickers.clone());
+        let own_pickers = parts.own_pickers.clone();
         let raw_keys = parts.raw_keys.clone();
         let (hand_over, mailbox) = std::sync::mpsc::channel();
         let mut builder = Harness::builder()
@@ -206,6 +209,7 @@ impl Desktop {
             connects,
             inboxes,
             pickers,
+            own_pickers,
             skipped,
             raw_keys,
             mailbox: mailbox.recv().unwrap(),
@@ -669,14 +673,19 @@ impl Desktop {
         self.window.run_ok();
     }
 
-    /// Chooses a file in the only open picker. Returns what it asked for.
+    /// Chooses a file in the only open picker for one that a server gets or has. Returns
+    /// what it asked for.
     pub fn choose(&mut self, path: Option<&Path>) -> Local {
-        let mut open = std::mem::take(&mut *self.pickers.lock().unwrap());
-        assert_eq!(open.len(), 1, "open pickers");
-        let (which, answer) = open.remove(0);
-        answer(path.map(Path::to_owned));
+        let which = answer_picker(&self.pickers, path);
         self.window.run_ok();
         which
+    }
+
+    /// The same for a file that RuneDesk itself reads or uses.
+    pub fn choose_own(&mut self, path: Option<&Path>) -> Pick {
+        let what = answer_picker(&self.own_pickers, path);
+        self.window.run_ok();
+        what
     }
 
     /// How much is going on in the background.
@@ -799,6 +808,14 @@ pub fn described(operation: Operation) -> String {
     }
 }
 
+fn answer_picker<T>(pickers: &Pickers<T>, path: Option<&Path>) -> T {
+    let mut open = std::mem::take(&mut *pickers.lock().unwrap());
+    assert_eq!(open.len(), 1, "open pickers");
+    let (which, answer) = open.remove(0);
+    answer(path.map(Path::to_owned));
+    which
+}
+
 /// Draws each scene into a file for people to look at.
 pub fn draw(scenes: Vec<Scene>) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pictures");
@@ -882,7 +899,8 @@ struct Parts {
     real: bool,
     connects: Arc<Mutex<Vec<Connect>>>,
     inboxes: Inboxes,
-    pickers: Pickers,
+    pickers: Pickers<Local>,
+    own_pickers: Pickers<Pick>,
     skipped: Arc<AtomicU64>,
     raw_keys: RawKeys,
     viewer: OpenViewer,
@@ -905,6 +923,7 @@ impl Parts {
             connects,
             inboxes,
             pickers,
+            own_pickers,
             skipped,
             raw_keys,
             viewer,
@@ -950,6 +969,9 @@ impl Parts {
             verify,
             can_verify,
             security_keys,
+            pick: Box::new(move |_, what, answer| {
+                own_pickers.lock().unwrap().push((what, answer));
+            }),
             pick_local: Box::new(move |_, which, answer| {
                 pickers.lock().unwrap().push((which, answer));
             }),

@@ -1006,10 +1006,11 @@ fn sign_in_summary(scene: &Scene, id: &SessionId, fields: &SessionFields) -> Str
 }
 
 fn empty_library(ui: &mut Ui, scene: &mut Scene) {
+    let how = if scene.is_phone { "a tap" } else { "a few keys" };
     Empty::new()
         .icon(widgets::icon(ui, Icon::Terminal))
         .title("No sessions yet")
-        .description("Save a server once, then open it from here with a few keys.")
+        .description(format!("Save a server once, then open it from here with {how}."))
         .min_height(ui.available_height())
         .show(ui, |ui| {
             if ui.add(Button::primary("New session")).clicked() {

@@ -9,13 +9,16 @@ use egui::{
     Event, Key, Modifiers, Pos2, SafeAreaInsets, TouchDeviceId, TouchId, TouchPhase, Vec2,
     ViewportCommand, ViewportId, pos2, vec2,
 };
-use egui_kittest::kittest::Queryable;
-use harness::{CTRL, Desktop, Options, described, draw};
+use egui_kittest::kittest::{NodeT, Queryable};
+use harness::{CTRL, Desktop, Options, Scene, described, draw};
+use runedesk::platform::files::Pick;
 use runedesk::rdp::Signal;
 use runedesk::runtime::{Connect, Input, Progress};
 use runedesk::screen::{Region, ScreenSize};
 
 const SIZE: Vec2 = vec2(393.0, 780.0);
+/// Many phones have no more room than this.
+const SMALL: Vec2 = vec2(360.0, 740.0);
 /// What the phone covers at the top with the time, and at the bottom.
 const TOP: f32 = 40.0;
 const BOTTOM: f32 = 24.0;
@@ -35,6 +38,29 @@ fn phone() -> Options {
         covered: covered(BOTTOM),
         ..Options::default()
     }
+}
+
+fn small() -> Options {
+    Options { size: SMALL, ..phone() }
+}
+
+fn small_and_empty() -> Options {
+    Options { fixture: None, ..small() }
+}
+
+/// Imports an SSH config that has everything a preview can show.
+fn preview(desktop: &mut Desktop) {
+    let config = desktop.home().join("chosen").join("config");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let text = "Host a-host-with-quite-a-long-name\n HostName its-name.production.example.com\n \
+                User deploy\n ProxyJump gate\nHost gate\n HostName gate.example\n \
+                ProxyCommand /usr/bin/something --with a --rather long line\n";
+    std::fs::write(&config, text).unwrap();
+    desktop.click("New folder or import");
+    desktop.click("Import SSH config…");
+    assert_eq!(desktop.choose_own(Some(&config)), Pick::SshConfig);
+    desktop.wait_for("Import 2 hosts");
+    desktop.click("1 line not imported");
 }
 
 /// What a finger does in the next pass, as the window system reports it: as a touch, and
@@ -360,8 +386,74 @@ fn a_desktop_keeps_its_size_below_the_keyboard() {
 }
 
 #[test]
+fn an_ssh_config_comes_from_the_files_of_the_phone() {
+    let mut desktop = Desktop::new(small_and_empty());
+    desktop.click("Import SSH config");
+    assert_eq!(desktop.choose_own(None), Pick::SshConfig);
+    assert!(!desktop.shows("Choose another file…"), "nobody chose one");
+    preview(&mut desktop);
+    assert!(desktop.shows("config"), "without the folder, which nobody knows");
+    desktop.click("Import 2 hosts");
+    desktop.wait_until_saved("both", |library| library.sessions.len() == 2);
+}
+
+/// What takes the most room, each on a screen of its own.
+fn wide_scenes() -> Vec<Scene> {
+    fn logins() -> Options {
+        Options { fixture: Some("shared-credentials.json"), ..small() }
+    }
+    vec![
+        ("small-sessions", small, |_| {}),
+        ("small-empty", small_and_empty, |_| {}),
+        ("small-import", small, preview),
+        ("small-import-failed", small, |desktop| {
+            desktop.click("New folder or import");
+            desktop.click("Import SSH config…");
+            let missing = desktop.home().join("a-rather-long-name-of-a-folder").join("config");
+            desktop.choose_own(Some(&missing));
+            desktop.wait_until("it says why", |window| {
+                window.query_by_label_contains("This file cannot be read").is_some()
+            });
+        }),
+        ("small-profile", small_and_empty, |desktop| {
+            desktop.click("New folder or import");
+            desktop.click("Import RuneDesk data…");
+            desktop.click("Choose file…");
+            desktop.choose_own(Some(&harness::fixture_path("mixed-protocols.json")));
+            desktop.wait_for("Ready to import");
+        }),
+        ("small-settings", logins, |desktop| {
+            desktop.open_settings();
+            desktop.click("Open deploy key");
+        }),
+        ("small-form", small, |desktop| {
+            desktop.click("New");
+            desktop.click("Key file");
+            desktop.click("More options");
+        }),
+    ]
+}
+
+#[test]
+fn everything_fits_on_a_small_phone() {
+    for (name, options, act) in wide_scenes() {
+        let mut desktop = Desktop::new(options());
+        act(&mut desktop);
+        desktop.window.run_ok();
+        let nodes = desktop.window.query_all_by(|node| node.raw_bounds().is_some());
+        for node in nodes.filter(|node| node.rect().is_positive()) {
+            let place = node.rect();
+            let what = node.accesskit_node();
+            let what = what.label().or_else(|| what.value()).unwrap_or_default();
+            assert!(place.left() >= 0.0 && place.right() <= SMALL.x, "{name}: {what} at {place}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "draws pictures for people to look at"]
 fn pictures() {
+    draw(wide_scenes());
     draw(vec![
         ("phone-sessions", phone, |_| {}),
         ("phone-terminal", phone, |desktop| {
