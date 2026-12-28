@@ -966,7 +966,7 @@ fn colors_change_as_soon_as_someone_chooses_them() {
     let library = desktop.wait_until_saved("the choices", |library| {
         library.settings.theme == Theme::Light && library.settings.accent == Accent::Cyan
     });
-    desktop.window.run_ok();
+    desktop.settle();
     let (light, cyan) = colors(&desktop);
     assert!(light.r() > 200 && dark.r() < 50, "{light:?} instead of {dark:?}");
     assert_ne!(purple, cyan);

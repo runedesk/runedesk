@@ -244,6 +244,7 @@ fn someone_can_choose_when_it_locks() {
     desktop.click("Lock it by itself");
     desktop.click("After 30 minutes without input");
     desktop.wait_until_saved("the choice", |it| it.settings.auto_lock_minutes == 30);
+    desktop.settle();
     desktop.skip(Duration::from_secs(29 * 60));
     assert!(!desktop.shows(LOCKED));
     desktop.skip(Duration::from_secs(60));
@@ -253,6 +254,7 @@ fn someone_can_choose_when_it_locks() {
     desktop.click("Lock it by itself");
     desktop.click("Only when RuneDesk opens");
     desktop.wait_until_saved("the choice", |it| it.settings.auto_lock_minutes == 0);
+    desktop.settle();
     desktop.skip(10 * QUARTER);
     assert!(!desktop.shows(LOCKED));
 }
