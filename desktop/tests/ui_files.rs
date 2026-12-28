@@ -900,6 +900,220 @@ fn an_empty_file_can_be_filled_and_line_ends_stay_as_they_were() {
     assert_eq!(work, save("\r\none\r\ntwo\r\n", Some("one\r\ntwo\r\n")));
 }
 
+const README: &str = "/home/dev/README.md";
+
+/// Opens a Markdown file, which has this in it.
+fn open_readme(desktop: &mut Desktop, remote: &Host, contents: &str, is_cut: bool) {
+    desktop.press(Key::F5);
+    remote.arrive(desktop, HOME, &["README.md", "notes.txt"]);
+    in_menu(desktop, "README.md", "Open");
+    let (ticket, work) = remote.order(desktop);
+    assert_eq!(work, Work::Open(path(README)));
+    let contents = Contents(contents.as_bytes().to_vec());
+    let preview = Preview { file: path(README), contents, is_cut };
+    remote.answer(desktop, ticket, Answer::Read(preview));
+}
+
+#[test]
+fn a_markdown_file_shows_how_it_looks_and_its_text() {
+    let (mut desktop, remote) = nas(Options::default());
+    open_readme(&mut desktop, &remote, "# Hello\n\nSome **bold** text.\n", false);
+    assert!(desktop.shows("Hello") && desktop.shows("Some bold text."));
+    assert!(!desktop.shows("Text of the file"));
+    desktop.type_text("nothing");
+    assert!(!desktop.shows("Not saved"), "nobody types into a preview");
+
+    desktop.click("Text");
+    assert_eq!(notes(&desktop), "# Hello\n\nSome **bold** text.\n");
+    assert!(desktop.is_focused("Text of the file"));
+    desktop.type_text("# New\n\n");
+    desktop.press_with(CTRL, Key::E);
+    assert!(desktop.shows("New") && desktop.shows("Hello"), "it shows what is not saved yet");
+    assert!(desktop.shows("Not saved") && !desktop.shows("Text of the file"));
+    desktop.press_with(CTRL, Key::S);
+    let (ticket, work) = remote.order(&desktop);
+    let contents = |text: &str| Contents(text.as_bytes().to_vec());
+    let before = Some(contents("# Hello\n\nSome **bold** text.\n"));
+    let after = contents("# New\n\n# Hello\n\nSome **bold** text.\n");
+    assert_eq!(work, Work::Save { file: path(README), contents: after, before });
+    remote.answer(&mut desktop, ticket, Answer::Done);
+    remote.arrive(&mut desktop, HOME, &["README.md", "notes.txt"]);
+    assert!(desktop.shows("Saved") && !desktop.shows("Not saved"));
+
+    desktop.press_with(CTRL, Key::E);
+    desktop.type_text("More ");
+    assert!(notes(&desktop).starts_with("# New\n\nMore # Hello"), "it goes on where it was");
+    desktop.click("Preview");
+    desktop.press(Key::Escape);
+    assert!(desktop.shows("Discard your changes?"));
+    desktop.click("Keep editing");
+    assert!(!desktop.shows("Text of the file"), "the preview is still there");
+    desktop.press(Key::Escape);
+    desktop.click("Discard");
+    assert!(!desktop.shows("Preview"));
+}
+
+#[test]
+fn only_markdown_has_a_preview_and_only_with_something_in_it() {
+    let (mut desktop, remote) = nas(Options::default());
+    open_notes(&mut desktop, &remote, b"# Hello\n", false);
+    assert!(!desktop.shows("Preview"));
+    desktop.press_with(CTRL, Key::E);
+    assert_eq!(notes(&desktop), "# Hello\n");
+    desktop.press(Key::Escape);
+
+    open_readme(&mut desktop, &remote, "", false);
+    assert!(desktop.is_focused("Text of the file"));
+    desktop.press(Key::Escape);
+
+    open_readme(&mut desktop, &remote, "# Start\n", true);
+    assert!(desktop.shows("Start") && desktop.shows("This is only the start of the file."));
+    desktop.click("Text");
+    assert_eq!(notes(&desktop), "# Start\n");
+    desktop.press(Key::Escape);
+
+    open_readme(&mut desktop, &remote, &">".repeat(50_000), false);
+    assert_eq!(notes(&desktop).len(), 50_000, "drawing it would end RuneDesk");
+    desktop.click("Preview");
+    assert!(desktop.shows("Too much in this file is inside something else"));
+}
+
+#[test]
+fn a_link_in_a_preview_only_opens_a_web_address() {
+    let (mut desktop, remote) = nas(Options::default());
+    let mut open = |link: &str| {
+        open_readme(&mut desktop, &remote, link, false);
+        let label = desktop.window.get_by_label("a long enough link").rect();
+        desktop.click_at(label.left_center() + Vec2::new(10.0, 0.0), 1);
+        let opened = desktop.opened();
+        desktop.window.run_ok();
+        let is_explained = desktop.shows("Only web addresses open from here.");
+        desktop.press(Key::Escape);
+        (opened, is_explained)
+    };
+    let web = "https://example.com/a";
+    assert_eq!(open(&format!("[a long enough link]({web})")), (Some(web.to_owned()), false));
+    for other in ["file:///C:/Windows/System32/calc.exe", "docs/setup.md", "a.md#top", "ssh://a"] {
+        assert_eq!(open(&format!("[a long enough link]({other})")), (None, true), "{other}");
+    }
+}
+
+#[test]
+fn every_table_in_a_preview_is_one_of_its_own() {
+    let size = Vec2::new(1024.0, 1000.0);
+    let (mut desktop, remote) = nas(Options { size, ..Options::default() });
+    let table = |name: &str| {
+        format!("| {name} | More |\n|---|---|\n| [{name} link](https://{name}.example) | b |\n")
+    };
+    let text = format!(
+        "# Tables\n\n{}\nBetween.\n\n{}\n## Next\n\n{}\n- In a list\n\n{}",
+        table("one"),
+        table("two"),
+        table("three"),
+        table("four").lines().map(|line| format!("  {line}\n")).collect::<String>(),
+    );
+    open_readme(&mut desktop, &remote, &text, false);
+    // egui says so on the screen when two things have the same name for it.
+    assert!(!desktop.paints("use of"));
+    for name in ["one", "two", "three", "four"] {
+        let link = desktop.window.get_by_label(&format!("{name} link")).rect();
+        desktop.click_at(link.left_center() + Vec2::new(10.0, 0.0), 1);
+        assert_eq!(desktop.opened(), Some(format!("https://{name}.example")));
+    }
+}
+
+#[test]
+fn a_preview_works_in_a_window_of_its_own() {
+    let (mut desktop, remote) = nas(Options::default());
+    let mut child = desktop.detach("nas");
+    child.step();
+    child.step();
+    for _ in 0..3 {
+        child.press(Modifiers::NONE, Key::ArrowDown);
+    }
+    child.press(Modifiers::NONE, Key::Enter);
+    let (ticket, _) = remote.order(&desktop);
+    let contents = Contents(b"# Hello".to_vec());
+    let preview = Preview { file: path(README), contents, is_cut: false };
+    remote.answer(&mut desktop, ticket, Answer::Read(preview));
+    let settle = |child: &mut harness::Child| (0..4).for_each(|_| child.step());
+    settle(&mut child);
+    assert!(child.paints("Hello") && !child.paints("# Hello"));
+    child.click("Text");
+    settle(&mut child);
+    assert!(child.paints("# Hello"));
+    child.send(Event::Text("# New\n\n".into()));
+    child.press(CTRL, Key::E);
+    settle(&mut child);
+    assert!(child.paints("New") && !child.paints("# New") && child.paints("Not saved"));
+}
+
+#[test]
+fn a_link_to_a_heading_goes_there() {
+    let (mut desktop, remote) = nas(Options::default());
+    let space = "Some text.\n\n".repeat(60);
+    let text = format!(
+        "[to the second one](#the-end-1)\n\n[to nothing](#nowhere)\n\n{space}## The end\n\n\
+         {space}## The end\n\nLast words.\n\n[back up](#top)\n\n{space}"
+    );
+    open_readme(&mut desktop, &remote, &text, false);
+    let click = |desktop: &mut Desktop, label: &str| {
+        let at = desktop.window.get_by_label(label).rect().left_center() + Vec2::new(10.0, 0.0);
+        desktop.click_at(at, 1);
+        assert_eq!(desktop.opened(), None);
+        desktop.rest();
+    };
+    let page = desktop.place("Preview").bottom()..desktop.place("Close").top();
+    let top = |desktop: &Desktop, label: &str| desktop.window.get_by_label(label).rect().top();
+    let start = top(&desktop, "to nothing");
+    click(&mut desktop, "to nothing");
+    assert!(desktop.shows("This file has no heading “#nowhere”."));
+    click(&mut desktop, "to the second one");
+    assert!(!desktop.shows("This file has no heading"));
+    let words = top(&desktop, "Last words.");
+    assert!(page.contains(&words) && words < page.start + 120.0, "{words} in {page:?}");
+    click(&mut desktop, "back up");
+    assert_eq!(top(&desktop, "to nothing"), start);
+}
+
+/// The smallest phone.
+fn phone() -> Options {
+    let os = egui::os::OperatingSystem::Android;
+    Options { os, size: Vec2::new(360.0, 640.0), scale: 2.0, ..Options::default() }
+}
+
+#[test]
+fn a_preview_fits_on_a_phone() {
+    let (mut desktop, remote) = nas(phone());
+    open_readme(&mut desktop, &remote, include_str!("../../README.md"), false);
+    let window = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 640.0));
+    for button in ["Preview", "Text", "Close", "Save"] {
+        assert!(window.contains_rect(desktop.place(button)), "{button}");
+    }
+    desktop.click("Text");
+    assert_eq!(notes(&desktop), include_str!("../../README.md").replace("\r\n", "\n"));
+}
+
+#[test]
+fn a_long_preview_goes_on_by_pages_and_the_next_one_starts_at_its_top() {
+    let (mut desktop, remote) = nas(Options::default());
+    let long = format!("# Top\n\n{}", "Some text.\n\n".repeat(200));
+    let top = |desktop: &Desktop| desktop.window.get_by_label("Top").rect().top();
+    open_readme(&mut desktop, &remote, &long, false);
+    let start = top(&desktop);
+    desktop.press(Key::PageDown);
+    desktop.rest();
+    assert!(top(&desktop) < start - 200.0);
+    desktop.press(Key::PageUp);
+    desktop.rest();
+    assert_eq!(top(&desktop), start);
+    desktop.press(Key::PageDown);
+    desktop.rest();
+    desktop.press(Key::Escape);
+    open_readme(&mut desktop, &remote, &long, false);
+    assert_eq!(top(&desktop), start);
+}
+
 #[test]
 fn a_text_is_not_thrown_away_without_a_question() {
     let (mut desktop, remote) = nas(Options::default());
@@ -1984,6 +2198,32 @@ fn scenes() -> Vec<Scene> {
             start_upload(desktop, "D:/work/notes.txt");
             let (ticket, _) = remote.order(desktop);
             remote.answer(desktop, ticket, Answer::Exists);
+        }),
+        ("files-preview", Options::default, |desktop| {
+            let remote = in_pane(desktop);
+            open_readme(desktop, &remote, include_str!("../../README.md"), false);
+        }),
+        ("files-preview-light", light, |desktop| {
+            let remote = in_pane(desktop);
+            let text = "# Read models\n\nA *small* guide with `code`, **bold** and [a link](a.md).\n\n\
+                        - [x] Done\n- [ ] Open\n\n1. One\n   - Two\n\n> A quote.\n\n\
+                        ```rust\nfn main() {}\n```\n\n| Name | Size |\n|---|--:|\n| a | 25 |\n";
+            open_readme(desktop, &remote, text, false);
+        }),
+        ("files-preview-tables", Options::default, |desktop| {
+            let remote = in_pane(desktop);
+            let table = "| In the model | In the graph |\n|---|---|\n| Groups | `Groups` |\n\n";
+            let text = format!("Text.\n\n{table}Text.\n\n{table}## Next\n\n{table}- One\n- Two\n");
+            open_readme(desktop, &remote, &text, false);
+        }),
+        ("files-preview-phone", phone, |desktop| {
+            let remote = in_pane(desktop);
+            open_readme(desktop, &remote, include_str!("../../README.md"), false);
+        }),
+        ("files-preview-text", Options::default, |desktop| {
+            let remote = in_pane(desktop);
+            open_readme(desktop, &remote, include_str!("../../README.md"), false);
+            desktop.click("Text");
         }),
         ("files-delete", Options::default, |desktop| {
             in_pane(desktop);

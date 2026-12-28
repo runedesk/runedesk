@@ -46,6 +46,15 @@ impl Link {
     }
 }
 
+/// Whether a browser opens this, and nothing else does.
+pub fn is_web(url: &str) -> bool {
+    let is_web = ["http://", "https://"].iter().any(|scheme| {
+        url.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    // An address that was too long ends in a control character.
+    is_web && !url.chars().any(char::is_control)
+}
+
 /// The address at a point, either printed there or attached by the program.
 /// Only web addresses count: anything else could start a local program.
 pub fn at<T>(term: &Term<T>, point: Point) -> Option<Link> {
@@ -53,11 +62,7 @@ pub fn at<T>(term: &Term<T>, point: Point) -> Option<Link> {
         Some(_) => attached(term, point),
         None => printed(term, point),
     }?;
-    let is_web = ["http://", "https://"].iter().any(|scheme| {
-        url.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-    });
-    // An address that was too long ends in a control character.
-    if !is_web || url.chars().any(char::is_control) {
+    if !is_web(&url) {
         return None;
     }
     let offset = term.grid().display_offset();

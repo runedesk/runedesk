@@ -6,6 +6,7 @@ use egui::{Context, Frame, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui};
 use fastframe_ui::{AlertDialog, AlertDialogAction, Button, Dialog as Window, tokens};
 
 use super::dialogs::Wish;
+use super::markdown::{self, Page};
 use crate::files::{Contents, Preview, RemotePath, Ticket, Work};
 use crate::ui::keys::{self, Command, Place};
 use crate::ui::widgets;
@@ -15,6 +16,8 @@ use crate::workspace::TabId;
 const WIDE: f32 = 1000.0;
 /// What the window needs for everything but the text.
 const AROUND: f32 = 230.0;
+/// What the buttons above a Markdown file need.
+const SWITCH: f32 = 36.0;
 
 pub struct TextForm {
     file: RemotePath,
@@ -24,6 +27,8 @@ pub struct TextForm {
     style: Style,
     /// Whether the file may be on another server than the one that is connected now.
     is_from_elsewhere: bool,
+    /// How a Markdown file looks.
+    page: Option<Page>,
     /// Why nobody can change it here.
     read_only: Option<&'static str>,
     is_changed: bool,
@@ -95,6 +100,7 @@ impl TextForm {
         };
         let (style, text) = Style::read(&String::from_utf8_lossy(&contents.0));
         Self {
+            page: Page::of(&file, &text),
             file,
             saved: contents,
             text,
@@ -230,6 +236,7 @@ impl TextForm {
         let can_save = self.is_changed && !is_sent;
         let keys = keys::pressed(ctx, Place::Text);
         let mut save = can_save && keys.contains(&Command::Save);
+        let mut turn = keys.contains(&Command::Preview);
         let (mut open, mut close) = (true, false);
         let state = match (self.is_changed, self.was_saved) {
             (true, _) => "Not saved",
@@ -249,7 +256,8 @@ impl TextForm {
             .title(self.name())
             .width((screen.x - 80.0).min(WIDE))
             .footer(buttons);
-        let height = (screen.y - AROUND).max(120.0);
+        let around = AROUND + if self.page.is_some() { SWITCH } else { 0.0 };
+        let height = (screen.y - around).max(120.0);
         window.show(ctx, &mut open, |ui| {
             if let Some(reason) = self.read_only {
                 widgets::note(ui, reason);
@@ -258,8 +266,20 @@ impl TextForm {
                 widgets::error(ui, problem.as_str());
             }
             // Undo belongs to this text even when another window has one too.
-            ui.push_id(tab, |ui| self.field(ui, height));
+            ui.push_id(tab, |ui| {
+                if let Some(page) = &self.page {
+                    turn |= markdown::switch(ui, page);
+                    if let Some(note) = page.note() {
+                        widgets::note(ui, note);
+                    }
+                }
+                self.field(ui, height);
+            });
         });
+        if turn && let Some(page) = &mut self.page {
+            page.turn(&self.text);
+            self.wants_keyboard = !page.is_shown();
+        }
         if save && self.is_from_elsewhere {
             self.question = Some(Question::SaveHere);
             return Wish::Stay;
@@ -284,8 +304,11 @@ impl TextForm {
             .fill(theme.background)
             .stroke(Stroke::new(1.0, theme.border))
             .corner_radius(8);
-        frame.show(ui, |ui| {
-            ScrollArea::vertical().max_height(height).show(ui, |ui| self.lines(ui, height));
+        frame.show(ui, |ui| match &mut self.page {
+            Some(page) if page.is_shown() => page.show(ui, &self.text, height),
+            _ => {
+                ScrollArea::vertical().max_height(height).show(ui, |ui| self.lines(ui, height));
+            }
         });
     }
 

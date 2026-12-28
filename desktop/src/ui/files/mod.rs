@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod list;
+mod markdown;
 mod text;
 mod transfers;
 

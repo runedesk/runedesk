@@ -59,6 +59,9 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - A new name cannot contain a slash, so renaming never moves a file.
 - Double-click and Enter open a folder or the text of a file. A link does what its target does. Deleting a link removes the link.
 - The text of a file can be changed and saved, with the button or with Ctrl+S. RuneDesk writes into the file itself, so it keeps its owner, permissions and links. Line ends and a byte order mark stay the way they were.
+- A Markdown file opens as a preview. Two buttons or Ctrl+E lead to its text and back, and the preview shows changes that are not saved yet. An empty file opens as text.
+- A link to a heading of the same file goes there. The names are those that GitHub uses. Otherwise the preview only opens web addresses, like a terminal, and says where another link leads. Pictures are links, so nothing is fetched. HTML and links with a reference show as text.
+- A Markdown file with too many lists, quotes or marks inside each other only opens as text. Drawing it could take the whole stack and end RuneDesk.
 - A text that is longer than RuneDesk shows, or that is not in UTF-8, can only be read. Saving it would lose something.
 - RuneDesk only saves if the file still has in it what it had when it was opened. Otherwise it asks. Something else can still write to the file in the moment between that look and the saving, because SFTP cannot lock files.
 - Closing a text with changes asks first. Closing the window of RuneDesk does too, and so does a restart for a new version. If the connection is lost, the text waits until the session is connected again. If the session leads to another server by then, saving asks first. RuneDesk does not keep the text if the tab or RuneDesk is closed before that.

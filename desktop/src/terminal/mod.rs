@@ -30,7 +30,7 @@ use command_line::CommandLine;
 use folder::Listener;
 pub use folder::{BASH_REPORT, Lookup, Place};
 use limit::Limit;
-pub use links::Link;
+pub use links::{Link, is_web};
 pub use screen::{Cell, Cursor, Mark, Screen, Underline};
 use search::Search;
 
