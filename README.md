@@ -9,7 +9,7 @@ RuneDesk is written in Rust and is open source, under the [Apache License 2.0](L
 ## What it does
 
 - **Terminals** with splits, search and a zoom for each tab. They sign in with a password, a key file, a login that several sessions share, or a key on a security key. A terminal on this computer opens with the + in the tabs.
-- **Files** beside the terminal or in a tab of their own, with downloads and uploads. Text files open right there, to change and save them. The files and the terminal go to the same folder, unless you turn that off.
+- **Files** beside the terminal or in a tab of their own, with downloads and uploads. Text files open right there, to change and save them, and Markdown files with a preview. The files and the terminal go to the same folder, unless you turn that off.
 - **Port forwards** in both directions, and a bar below each terminal that shows how busy a Linux server is. It can also show how much of your Claude Code and Codex limits you have used.
 - **Remote desktops** with text and pictures on the clipboard, sound, and one shared folder, each only if the session says so.
 - **Separate windows** on Windows, Linux and macOS. Drag a tab out to see sessions side by side. Close its window to put the tab back.

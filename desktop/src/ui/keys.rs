@@ -44,6 +44,8 @@ pub enum Command {
     GoTo,
     Refresh,
     Rename,
+    /// Goes from the text of a Markdown file to how it looks, or back.
+    Preview,
     /// Takes the keyboard back from a remote desktop.
     LeaveDesktop,
     /// Sends the keys that this computer keeps for itself.
@@ -73,6 +75,8 @@ pub enum Place {
     Files,
     /// While the text of a file on a server is open.
     Text,
+    /// While a Markdown file shows how it looks. The keys for its text work too.
+    Preview,
     /// While a remote desktop has the keyboard. All other keys go there, also those
     /// that work everywhere else.
     Desktop,
@@ -81,7 +85,7 @@ pub enum Place {
 }
 
 impl Place {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Everywhere,
         Self::OutsideSessions,
         Self::Results,
@@ -92,6 +96,7 @@ impl Place {
         Self::Drawer,
         Self::Files,
         Self::Text,
+        Self::Preview,
         Self::Desktop,
         Self::Ended,
     ];
@@ -108,6 +113,7 @@ impl Place {
             Self::Drawer => "In the drawer beside a terminal",
             Self::Files => "In the files of a server",
             Self::Text => "In a file that is open",
+            Self::Preview => "In the preview of a file",
             Self::Desktop => "On a remote desktop",
             Self::Ended => "On a failed or ended session",
         }
@@ -193,6 +199,9 @@ pub const BINDINGS: &[Binding] = &[
     bind(Place::Files, Command::Menu, Modifiers::SHIFT, Key::F10, "More actions"),
     bind(Place::Files, Command::Menu, PLAIN, Key::Menu, "More actions"),
     bind(Place::Text, Command::Save, CTRL, Key::S, "Save"),
+    bind(Place::Text, Command::Preview, CTRL, Key::E, "Preview a Markdown file, or go back to its text"),
+    bind(Place::Preview, Command::PageUp, PLAIN, Key::PageUp, "Back one page"),
+    bind(Place::Preview, Command::PageDown, PLAIN, Key::PageDown, "Forward one page"),
     bind(Place::Desktop, Command::LeaveDesktop, CTRL_ALT, Key::Home, "Go to the buttons above it"),
     bind(Place::Desktop, Command::Fullscreen, CTRL_ALT, Key::Enter, "Full screen, on or off"),
     bind(Place::Desktop, Command::CtrlAltDel, CTRL_ALT, Key::End, "Send Ctrl+Alt+Del"),
@@ -294,6 +303,7 @@ mod tests {
             let apart = |place| place == Place::Desktop;
             a == b
                 || (a == Place::Drawer && b == Place::Files)
+                || (a == Place::Text && b == Place::Preview)
                 || (a == Place::Everywhere && !apart(b))
                 || (b == Place::Everywhere && !apart(a))
                 || (a == Place::OutsideSessions && !session(b))
