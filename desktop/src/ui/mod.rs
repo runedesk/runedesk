@@ -32,13 +32,17 @@ mod terminal;
 pub mod theme;
 mod updates;
 mod widgets;
+mod windows;
+
+pub use windows::App;
+use windows::viewport;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use egui::{Context, Popup, Ui, UiBuilder, ViewportCommand};
+use egui::{Context, Popup, Ui, ViewportCommand, ViewportId};
 use fastframe_ui::{
     AlertDialog, AlertDialogAction, Notification, NotificationId, NotificationPlacement,
     NotificationSettings, Notifications,
@@ -53,10 +57,10 @@ use crate::model::{
 };
 use crate::platform::files::{Answer as Chosen, Local, Pick};
 use crate::platform::fonts::{FindFonts, Found};
-use crate::platform::keyboard::{Claim, LockKeys, RawKey, RawKeys};
+use crate::platform::keyboard::{LockKeys, RawKey, RawKeys};
 use crate::platform::security_key::{SecurityKeyError, SecurityKeys};
 use crate::platform::verify::{CanVerify, Verify, VerifyError};
-use crate::platform::window::ParentWindow;
+use crate::platform::window::{ParentWindow, raise};
 use crate::probe::{Reachable, Unreachable, probe};
 use crate::runtime::{Connect, Connections, Input, Mailbox, Progress, Target};
 use crate::screen::{self, Clip, Screen, SharedScreen};
@@ -69,7 +73,7 @@ use crate::updates::{Aftermath, Job, Updates};
 use crate::vault::passkey::{self as passkeys, Check};
 use crate::vault::{Lock, Secret, Verified};
 use crate::workspace::{
-    ConnectionId, HostKeyOffer, Opened, Question, Tab, TabId, TabState, Workspace, Zoom,
+    ConnectionId, HostKeyOffer, Opened, Question, Tab, TabId, TabState, Window, Workspace, Zoom,
 };
 use editor::Editor;
 pub use editor::Ticket;
@@ -141,7 +145,7 @@ enum Action {
     AskFolder(FolderDialog),
     Copy(String),
     /// Opens the desktop at a host and port in another program.
-    OpenViewer(String, u16),
+    OpenViewer(String, u16, Option<TabId>),
     Test {
         ticket: Ticket,
         host: String,
@@ -152,6 +156,8 @@ enum Action {
     ShowShortcuts,
     StartEmpty,
     Focus(TabId),
+    Detach(TabId, Option<egui::Pos2>),
+    BringBack(Window),
     CloseTab(TabId),
     StepTab {
         forward: bool,
@@ -168,7 +174,7 @@ enum Action {
     Zoom(TabId, Zoom),
     /// Passes something on to a running connection.
     Send(ConnectionId, Input),
-    /// Tells a remote desktop what can be pasted there.
+    /// Reads for a terminal or a remote desktop in this window.
     ReadClipboard(ConnectionId),
     StopConnecting(ConnectionId),
     Pick(Pick),
@@ -212,6 +218,7 @@ enum Action {
 struct Scene<'a> {
     library: &'a Library,
     workspace: &'a Workspace,
+    window: Window,
     terminals: &'a HashMap<TabId, SharedTerminal>,
     desktops: &'a HashMap<TabId, SharedScreen>,
     /// The keys that went to a remote desktop since the last pass.
@@ -232,7 +239,7 @@ struct Scene<'a> {
     is_phone: bool,
     /// Whether there is only room for one thing beside another.
     is_narrow: bool,
-    /// Whether a dialog has the keyboard, so the screens behind it do not.
+    /// Whether a dialog or a tab being dragged has the keyboard.
     dialog: bool,
     /// Whether a remote desktop has the keyboard after this pass.
     on_desktop: bool,
@@ -243,9 +250,13 @@ struct Scene<'a> {
 }
 
 impl<'a> Scene<'a> {
+    fn front(&self) -> Option<&'a Tab> {
+        self.workspace.front(self.window)
+    }
+
     /// The screen in front, unless a session is.
     fn visible_page(&self) -> Option<Page> {
-        self.workspace.focused().is_none().then_some(self.page)
+        self.front().is_none().then_some(self.page)
     }
 
     /// Whether someone wants RuneDesk to lock, and could open it again.
@@ -275,7 +286,7 @@ impl<'a> Scene<'a> {
     }
 }
 
-/// Something that finished in the background.
+/// Something that finished in the background. The main window takes these in.
 #[derive(Debug)]
 pub enum Event {
     Library(Notice),
@@ -339,13 +350,13 @@ pub struct Now {
 }
 
 /// Asks for a file on this computer that RuneDesk reads or uses. It returns at once.
-pub type PickFile = Box<dyn Fn(&eframe::Frame, Pick, Chosen)>;
+pub type PickFile = Box<dyn Fn(&eframe::Frame, Pick, Chosen) + Send>;
 
 /// Works the same for a file that goes to a server or comes from one.
-pub type PickLocal = Box<dyn Fn(&eframe::Frame, Local, Chosen)>;
+pub type PickLocal = Box<dyn Fn(Option<&eframe::Frame>, Local, Chosen) + Send>;
 
 /// Opens the desktop at a host and port in another program, or says why not.
-pub type OpenViewer = Box<dyn Fn(&str, u16) -> Result<(), String>>;
+pub type OpenViewer = Box<dyn Fn(&str, u16) -> Result<(), String> + Send>;
 
 /// What the window needs from the rest of the program.
 pub struct Services {
@@ -354,7 +365,7 @@ pub struct Services {
     pub runtime: tokio::runtime::Handle,
     pub mailbox: Mailbox<Event>,
     pub inbox: mpsc::Receiver<Event>,
-    pub clock: Box<dyn Fn() -> Now>,
+    pub clock: Box<dyn Fn() -> Now + Send>,
     /// What the clocks on the wall show here.
     pub zone: TimeZone,
     /// Shows the operating system's identity prompt.
@@ -390,11 +401,9 @@ struct Core {
     terminals: HashMap<TabId, SharedTerminal>,
     /// What each tab shows of a remote desktop. Every attempt gets a new one.
     desktops: HashMap<TabId, SharedScreen>,
-    /// Keys for a remote desktop that no pass has seen yet.
-    raw_keys: Vec<RawKey>,
     /// The connection that wants to know what is on the clipboard, and the frame in
     /// which it asked. The answer takes [`CLIPBOARD_FRAMES`].
-    clipboard_for: Option<(ConnectionId, u64)>,
+    clipboard_for: HashMap<ViewportId, (ConnectionId, u64)>,
     /// The screen in front while no tab is.
     page: Page,
     lock: Lock,
@@ -433,6 +442,7 @@ impl Core {
         Some(Scene {
             library,
             workspace: &self.workspace,
+            window: Window::Main,
             terminals: &self.terminals,
             desktops: &self.desktops,
             raw_keys: Vec::new(),
@@ -465,7 +475,8 @@ impl Core {
         self.services.runtime.spawn_blocking(move || mailbox.send(work()));
     }
 
-    fn pick(&self, frame: &eframe::Frame, what: Pick) {
+    fn pick(&self, frame: Option<&eframe::Frame>, what: Pick) {
+        let frame = frame.expect("only the main window imports files");
         let mailbox = self.services.mailbox.clone();
         let answer = move |path| mailbox.send(Event::Picked(what, path));
         (self.services.pick)(frame, what, Box::new(answer));
@@ -593,7 +604,18 @@ impl Core {
         }
         match self.workspace.open(session, &jump_hosts) {
             Opened::New(tab, _) => self.start(tab),
-            Opened::Existing(tab) => self.retry(tab),
+            Opened::Existing(tab) => {
+                self.bring_forward(ctx, tab);
+                self.retry(tab);
+            }
+        }
+    }
+
+    fn bring_forward(&self, ctx: &Context, id: TabId) {
+        if let Some(tab) = self.workspace.tab(id)
+            && tab.window != Window::Main
+        {
+            raise(ctx, viewport(tab.window));
         }
     }
 
@@ -864,7 +886,7 @@ impl Screens {
         self.listing = listing;
         strip::show(ui, scene);
         self.panes.tidy(ui.ctx(), scene);
-        if scene.workspace.focused().is_some() {
+        if scene.front().is_some() {
             let frame = egui::Frame::new().fill(ui.visuals().panel_fill);
             egui::CentralPanel::default().frame(frame).show(ui, |ui| self.panes.show(ui, scene));
         } else {
@@ -913,7 +935,7 @@ impl Screens {
     }
 
     fn shortcuts(&mut self, ctx: &Context, scene: &mut Scene) {
-        let tab = scene.workspace.focused().map(|tab| tab.id);
+        let tab = scene.front().map(|tab| tab.id);
         let mut commands = keys::pressed(ctx, Place::Everywhere);
         if tab.is_none() {
             commands.extend(keys::pressed(ctx, Place::OutsideSessions));
@@ -922,9 +944,24 @@ impl Screens {
         for command in commands {
             match command {
                 Command::Search if listing => self.sessions.focus_search(),
+                Command::Search if scene.window != Window::Main => {
+                    scene.actions.push(Action::ShowPicker)
+                }
                 Command::Search => self.palette = Some(Palette::default()),
                 Command::ToggleDrawer if listing => self.sessions.toggle_details(),
                 Command::CloseTab => scene.actions.extend(tab.map(Action::CloseTab)),
+                Command::NextTab | Command::PreviousTab if scene.window != Window::Main => {
+                    if let Some(front) = tab
+                        && let Some(left) = scene.workspace.strip_entry(front)
+                        && let Some(right) = scene.workspace.right_half(left)
+                    {
+                        scene.actions.push(Action::Focus(if front == left {
+                            right.id
+                        } else {
+                            left
+                        }));
+                    }
+                }
                 Command::NextTab => scene.actions.push(Action::StepTab { forward: true }),
                 Command::PreviousTab => scene.actions.push(Action::StepTab { forward: false }),
                 Command::Fullscreen => terminal::toggle_fullscreen(ctx),
@@ -1035,15 +1072,15 @@ impl Screens {
     }
 }
 
-pub struct App {
+struct Windows {
     core: Core,
     screens: Screens,
-    /// Whether the window is in front.
-    has_focus: bool,
+    focused: Option<Window>,
+    placements: HashMap<Window, windows::Placement>,
 }
 
-impl App {
-    pub fn new(ctx: &Context, mut services: Services) -> Self {
+impl Windows {
+    fn new(ctx: &Context, mut services: Services) -> Self {
         theme::install(ctx);
         let settings = Settings::default();
         let look = (settings.accent, settings.theme);
@@ -1061,8 +1098,7 @@ impl App {
             workspace: Workspace::default(),
             terminals: HashMap::new(),
             desktops: HashMap::new(),
-            raw_keys: Vec::new(),
-            clipboard_for: None,
+            clipboard_for: HashMap::new(),
             page: Page::Sessions,
             lock: Lock::new(settings.auto_lock_minutes, now),
             behind_lock: None,
@@ -1079,7 +1115,7 @@ impl App {
             is_narrow: false,
         };
         core.check_verification();
-        Self { core, screens, has_focus: false }
+        Self { core, screens, focused: None, placements: HashMap::new() }
     }
 
     /// Locks RuneDesk when nobody has been here for long, if someone wants that.
@@ -1089,7 +1125,7 @@ impl App {
             return;
         }
         if self.core.lock.poll(now) {
-            self.lock();
+            self.lock(ctx);
         }
         if let Some(deadline) = self.core.lock.deadline() {
             ctx.request_repaint_after(deadline.saturating_duration_since(now));
@@ -1160,24 +1196,27 @@ impl App {
         }
         if let Some(tab) = self.screens.panes.unsaved_text(&self.core.workspace) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             self.core.workspace.focus(tab);
+            self.core.bring_forward(ctx, tab);
+            if self.core.workspace.focused().is_some_and(|front| front.id == tab) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
         }
     }
 
     /// Only the keyboard and the pointer count, never traffic or repaints. Comes after
     /// [`Self::lock_in_time`]: after a long pause, the first key press is too late.
-    fn notice_activity(&mut self, ctx: &Context) {
-        if !self.core.raw_keys.is_empty() || ctx.input(|input| input.events.iter().any(is_activity))
-        {
+    fn notice_activity(&mut self, ctx: &Context, raw_keys: &[RawKey]) {
+        if !raw_keys.is_empty() || ctx.input(|input| input.events.iter().any(is_activity)) {
             self.core.lock.note_input(self.core.now().instant);
         }
     }
 
     /// Hides everything and has the library thread refuse every secret. Connections go
     /// on.
-    fn lock(&mut self) {
+    fn lock(&mut self, ctx: &Context) {
         self.core.lock();
+        self.cover_windows(ctx);
         self.core.services.desk.send(Request::Lock);
         self.screens.hide_secrets();
         self.screens.passkey = None;
@@ -1197,7 +1236,7 @@ impl App {
             Event::Library(notice) => self.receive_notice(ctx, notice),
             Event::Connection(connection, Progress::Files(ticket, answer)) => {
                 if let Some(tab) = self.core.workspace.owner(connection) {
-                    self.screens.panes.files(tab).receive(ctx, ticket, answer);
+                    self.screens.panes.received(tab, ticket, answer);
                 }
             }
             Event::Connection(connection, Progress::Forward(id, state)) => {
@@ -1223,7 +1262,10 @@ impl App {
             Event::Picked(what, Some(path)) => self.picked(what, path),
             Event::PickedFor(_, _, None) => {}
             Event::PickedFor(connection, remote, Some(path)) => {
-                self.transfer(ctx, connection, remote, &path);
+                // A system dialog can stay open past the lock.
+                if !self.core.lock.is_locked() {
+                    self.transfer(ctx, connection, remote, &path);
+                }
             }
             Event::ProfileRead(path, plan) => {
                 if let Some(welcome) = &mut self.screens.welcome {
@@ -1522,6 +1564,7 @@ impl App {
             (Purpose::Unlock, Ok(proof)) => {
                 let now = self.core.now().instant;
                 self.core.lock.unlock(&proof, now);
+                self.check_windows(ctx);
                 self.core.services.desk.send(Request::Unlock(proof));
                 if let Some(tab) = self.core.behind_lock.take() {
                     self.core.workspace.focus(tab);
@@ -1582,28 +1625,44 @@ impl App {
         self.core.services.desk.send(Request::ChangeSettings { before, after });
     }
 
-    /// Passes on what is on the clipboard, if a remote desktop has asked for it. No
-    /// field sees it.
+    /// A paste comes back to the window that asked. The connection may
+    /// have moved since then. Nothing else should get that paste.
     fn clipboard_read(&mut self, ctx: &Context) {
-        let Some((connection, asked)) = self.core.clipboard_for else { return };
-        let clip = ctx.input_mut(|input| {
-            let is_paste = |event: &egui::Event| {
+        let window = ctx.viewport_id();
+        let Some(&(connection, asked)) = self.core.clipboard_for.get(&window) else { return };
+        let paste = ctx.input(|input| {
+            input.events.iter().position(|event| {
                 matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))
-            };
-            let first = input.events.iter().position(is_paste)?;
-            match input.events.remove(first) {
-                egui::Event::Paste(text) => Some(Clip::Text(Secret::new(text))),
-                egui::Event::PasteImage(picture) => Some(Clip::Picture(picture)),
-                _ => None,
-            }
+            })
         });
-        if clip.is_none() && ctx.cumulative_frame_nr() < asked + CLIPBOARD_FRAMES {
+        if paste.is_none() && ctx.cumulative_frame_nr() < asked + CLIPBOARD_FRAMES {
             ctx.request_repaint();
             return;
         }
-        self.core.clipboard_for = None;
-        if let Some(tab) = self.core.workspace.owner(connection)
-            && let Some(signal) = self.screens.panes.desktop(tab).copied_here(connection, clip)
+        self.core.clipboard_for.remove(&window);
+        let tab = self
+            .core
+            .workspace
+            .owner(connection)
+            .and_then(|id| self.core.workspace.tab(id))
+            .filter(|tab| viewport(tab.window) == window && !self.core.lock.is_locked());
+        // A terminal takes it from the events itself.
+        if let Some(tab) = tab
+            && tab.session.fields.protocol.has_terminal()
+            && self.core.workspace.front(tab.window).is_some_and(|front| front.id == tab.id)
+            && ctx.memory(|memory| memory.has_focus(terminal::id(tab.id)))
+        {
+            return;
+        }
+        let clip = paste.and_then(|index| {
+            ctx.input_mut(|input| match input.events.remove(index) {
+                egui::Event::Paste(text) => Some(Clip::Text(Secret::new(text))),
+                egui::Event::PasteImage(picture) => Some(Clip::Picture(picture)),
+                _ => None,
+            })
+        });
+        if let Some(tab) = tab.filter(|tab| tab.session.fields.protocol == Protocol::Rdp)
+            && let Some(signal) = self.screens.panes.desktop(tab.id).copied_here(connection, clip)
         {
             self.core.send(connection, Input::Desktop(signal));
         }
@@ -1615,28 +1674,13 @@ impl App {
         if let Some(tab) = self.core.workspace.owner(connection)
             && let Some(screen) = self.core.desktops.get(&tab)
             && let Some(clip) = screen.lock().take_copied()
+            && !self.core.lock.is_locked()
         {
             self.screens.panes.desktop(tab).copied_there(ctx, now, connection, clip);
         }
     }
 
-    /// Another window is in front now, or this one is hidden and has no passes in which
-    /// anything else could notice.
-    fn lose_focus(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        // Only at the moment it happens: the system's own prompt takes the focus too, and
-        // its answer can arrive before the focus is back.
-        self.screens.mask_secrets();
-        self.core.services.raw_keys.claim(Claim::Nothing);
-        // They would reach the server when the window is back.
-        self.core.raw_keys.clear();
-        let Some(mut scene) = self.core.scene() else { return };
-        self.screens.panes.leave_desktops(&mut scene);
-        for action in scene.actions {
-            self.perform(ctx, action, frame);
-        }
-    }
-
-    fn perform(&mut self, ctx: &Context, action: Action, frame: &eframe::Frame) {
+    fn perform(&mut self, ctx: &Context, action: Action, frame: Option<&eframe::Frame>) {
         let Self { core, screens, .. } = self;
         match action {
             Action::Connect(id) => core.connect(ctx, &id),
@@ -1644,7 +1688,12 @@ impl App {
                 let tab = core.workspace.open_another(Session::local_terminal());
                 core.start(tab);
             }
-            Action::ShowPicker => screens.palette = Some(Palette::default()),
+            Action::ShowPicker => {
+                if ctx.viewport_id() != ViewportId::ROOT {
+                    raise(ctx, ViewportId::ROOT);
+                }
+                screens.palette = Some(Palette::default());
+            }
             Action::New(fields) => {
                 core.show(Page::Sessions);
                 if screens.editor.as_mut().is_some_and(Editor::has_to_stay) {
@@ -1655,6 +1704,9 @@ impl App {
                 screens.welcome = None;
             }
             Action::Edit(id) => {
+                if ctx.viewport_id() != ViewportId::ROOT {
+                    raise(ctx, ViewportId::ROOT);
+                }
                 core.show(Page::Sessions);
                 let editor = &mut screens.editor;
                 if editor.as_mut().is_some_and(|it| it.is_for(&id) || it.has_to_stay()) {
@@ -1687,8 +1739,10 @@ impl App {
             Action::ShowShortcuts => screens.shortcuts = true,
             Action::StartEmpty => screens.welcome = None,
             Action::Focus(tab) => core.workspace.focus(tab),
+            Action::Detach(tab, at) => self.detach(ctx, tab, at),
+            Action::BringBack(window) => self.bring_back(ctx, window),
             Action::StepTab { forward } => core.step_tab(forward),
-            Action::CloseTab(tab) => core.close(tab),
+            Action::CloseTab(tab) => self.close(ctx, tab),
             Action::Retry(tab) => core.retry(tab),
             Action::AskTabName(tab) => {
                 screens.tab_name = core.workspace.tab(tab).map(TabName::new);
@@ -1717,7 +1771,8 @@ impl App {
             }
             Action::Send(connection, input) => core.send(connection, input),
             Action::ReadClipboard(connection) => {
-                core.clipboard_for = Some((connection, ctx.cumulative_frame_nr()));
+                core.clipboard_for
+                    .insert(ctx.viewport_id(), (connection, ctx.cumulative_frame_nr()));
                 ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
             }
             Action::StopConnecting(connection) => core.stop_connecting(connection),
@@ -1734,9 +1789,14 @@ impl App {
                 let answer = move |path| mailbox.send(Event::PickedFor(connection, remote, path));
                 (core.services.pick_local)(frame, which, Box::new(answer));
             }
-            Action::OpenViewer(host, port) => {
+            Action::OpenViewer(host, port, tab) => {
                 if let Err(reason) = (core.services.open_viewer)(&host, port) {
-                    Notifications::push(ctx, Notification::error(reason));
+                    if let Some(tab) = tab {
+                        screens.panes.error(tab, reason);
+                        ctx.request_repaint();
+                    } else {
+                        Notifications::push(ctx, Notification::error(reason));
+                    }
                 }
             }
             Action::ReadProfile(path) => self.read_profile(path),
@@ -1749,12 +1809,16 @@ impl App {
                     core.pick(frame, Pick::SshConfig);
                 }
             }
-            Action::Lock => self.lock(),
+            Action::Lock => {
+                self.lock(ctx);
+                ctx.request_discard("replace the sessions with the lock screen");
+            }
             Action::Unlock => self.verify(Purpose::Unlock),
             Action::LockApp(locks) => self.verify(Purpose::LockApp(locks)),
             Action::ForgetSecrets => {
                 // Nobody was verified, so what is open there stays out of reach.
                 core.close_all();
+                self.placements.clear();
                 core.services.desk.send(Request::ForgetSecrets);
             }
             Action::EditLogin(id) => {
@@ -1802,88 +1866,12 @@ impl App {
                     core.show(Page::Sessions);
                 } else if let Some(tab) = screens.panes.unsaved_text(&core.workspace) {
                     core.workspace.focus(tab);
+                    core.bring_forward(ctx, tab);
                 } else {
                     core.install_update();
                 }
             }
             Action::Library(request) => core.services.desk.send(request),
-        }
-    }
-}
-
-impl eframe::App for App {
-    /// Also runs while the window is hidden. The input is that of the last pass then,
-    /// apart from the raw focus.
-    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        self.core.window = ParentWindow::of(frame);
-        let is_phone = phone::is_phone(ctx);
-        if std::mem::replace(&mut self.core.is_phone, is_phone) != is_phone {
-            phone::expect_fingers(ctx);
-        }
-        self.core.is_narrow = phone::is_narrow(ctx);
-        let mut copied = Vec::new();
-        while let Ok(event) = self.core.services.inbox.try_recv() {
-            match event {
-                // Comes last, or a server that copies all the time could go on here.
-                Event::Connection(connection, Progress::Copied) => copied.push(connection),
-                event => self.receive(ctx, event),
-            }
-        }
-        for connection in copied {
-            self.copied_there(ctx, connection);
-        }
-        self.core.raw_keys.extend(self.core.services.raw_keys.take());
-        self.lock_in_time(ctx);
-        self.ask_at_start();
-        self.look_in_time(ctx);
-        self.keep_unsaved_text(ctx);
-        let has_focus = ctx.input(|input| input.raw.focused);
-        if std::mem::replace(&mut self.has_focus, has_focus) && !has_focus {
-            self.lose_focus(ctx, frame);
-        }
-    }
-
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-        // Without the edges that a phone or its keyboard covers.
-        let clear = UiBuilder::new().max_rect(ui.ctx().content_rect());
-        ui.scope_builder(clear, |ui| self.show(ui, frame));
-    }
-}
-
-impl App {
-    fn show(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        self.notice_activity(ui.ctx());
-        self.clipboard_read(ui.ctx());
-        let raw_keys = std::mem::take(&mut self.core.raw_keys);
-        let Some(mut scene) = self.core.scene() else {
-            match &self.core.shelf {
-                Shelf::Unavailable { reason, backups } => {
-                    let now = self.core.now().millis;
-                    startup::unavailable(ui, &self.core.services.desk, reason, backups, now);
-                }
-                Shelf::Loading | Shelf::Open(_) => startup::loading(ui),
-            }
-            return;
-        };
-        scene.raw_keys = raw_keys;
-        if self.core.lock.is_locked() {
-            self.screens.show_locked(ui, &mut scene);
-        } else {
-            self.screens.show(ui, &mut scene);
-        }
-        let is_full_screen = ui.input(|input| input.viewport().fullscreen == Some(true));
-        self.core.services.raw_keys.claim(match (scene.on_desktop, is_full_screen) {
-            (false, _) => Claim::Nothing,
-            (true, false) => Claim::InWindow,
-            (true, true) => Claim::FullScreen,
-        });
-        for action in scene.actions {
-            self.perform(ui.ctx(), action, frame);
-        }
-        // The library is open and on the screen, so this version works.
-        if let Some(keep) = self.core.keep.take() {
-            self.core.in_background(move || Event::Update(News::Kept(keep.run())));
         }
     }
 }

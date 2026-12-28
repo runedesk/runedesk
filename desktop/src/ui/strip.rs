@@ -2,8 +2,8 @@
 //! middle, Settings always on the right. Also the dialog for the name of a tab.
 
 use egui::{
-    Align, Context, Id, Layout, Rect, Response, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder,
-    Vec2, WidgetInfo, vec2,
+    Align, Context, CursorIcon, Event, Id, Key, Layout, Modifiers, PointerButton, Pos2, Rect,
+    Response, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, vec2,
 };
 use fastframe_fonts::Weight;
 use fastframe_ui::{Badge, Button, Menu, tokens};
@@ -16,7 +16,7 @@ use super::{Action, Page, Scene};
 use crate::model::Protocol;
 use crate::workspace::{Tab, TabId, TabState};
 
-const HEIGHT: f32 = 40.0;
+pub const HEIGHT: f32 = 40.0;
 const TAB: f32 = 200.0;
 /// What the button behind the last tab takes.
 const NEW_TAB: f32 = 36.0;
@@ -67,6 +67,7 @@ fn page_button(ui: &mut Ui, scene: &Scene, icon: Icon, name: &str, selected: boo
 
 fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {
     let tabs: Vec<&Tab> = scene.workspace.strip().collect();
+    let strip = Rect::from_x_y_ranges(ui.ctx().viewport_rect().x_range(), ui.max_rect().y_range());
     let count = tabs.len().max(1) as f32;
     let space = ui.available_width() - NEW_TAB;
     let width = (space / count - 4.0).clamp(110.0, TAB);
@@ -85,6 +86,9 @@ fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {
                     response.scroll_to_me(None);
                 }
                 wanted.extend(action);
+                if !scene.is_phone {
+                    drag(ui, scene, tab, &response, strip);
+                }
             }
         });
     });
@@ -92,6 +96,51 @@ fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {
     if widgets::icon_button(ui, Icon::Plus, "New tab", None).clicked() {
         scene.actions.push(Action::ShowPicker);
     }
+}
+
+fn drag(ui: &Ui, scene: &mut Scene, tab: &Tab, response: &Response, strip: Rect) {
+    if response.dragged_by(PointerButton::Primary) {
+        // Keep Escape here, even above a remote desktop.
+        scene.dialog = true;
+        if let Some(at) = response.interact_pointer_pos() {
+            preview(ui.ctx(), tab, at, !strip.contains(at));
+        }
+    }
+    // egui ends a drag on Escape, also when the button goes up in the same pass.
+    if !response.drag_stopped()
+        || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        return;
+    }
+    // The pointer may already have moved again since the button went up.
+    let released = ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            Event::PointerButton {
+                pos, button: PointerButton::Primary, pressed: false, ..
+            } => Some(*pos),
+            _ => None,
+        })
+    });
+    if let Some(at) = released.filter(|at| !strip.contains(*at)) {
+        scene.actions.push(Action::Detach(tab.id, Some(at)));
+    }
+}
+
+fn preview(ctx: &Context, tab: &Tab, at: Pos2, outside: bool) {
+    ctx.set_cursor_icon(CursorIcon::Grabbing);
+    egui::Area::new(Id::unique("dragged-tab"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(at + vec2(12.0, 12.0))
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(TAB);
+                ui.add(egui::Label::new(tab.title().as_ref()).truncate());
+                if outside {
+                    ui.label("Release to open a window");
+                }
+            });
+        });
 }
 
 fn show_tab(
@@ -102,7 +151,8 @@ fn show_tab(
     selected: bool,
 ) -> (Response, Option<Action>) {
     let theme = tokens(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT - 8.0), Sense::click());
+    let sense = if scene.is_phone { Sense::click() } else { Sense::click_and_drag() };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT - 8.0), sense);
     let right = scene.workspace.right_half(tab.id);
     let unread = tab.unread + right.map_or(0, |right| right.unread);
     let state = right.map_or(&tab.state, |right| worse(&tab.state, &right.state));
@@ -172,6 +222,9 @@ fn show_tab(
         }
         if menu.item("Duplicate").clicked() {
             action = Some(Action::Duplicate(half));
+        }
+        if !scene.is_phone && menu.item("Detach").clicked() {
+            action = Some(Action::Detach(tab.id, None));
         }
         if menu.item("Close").clicked() {
             action = Some(Action::CloseTab(half));

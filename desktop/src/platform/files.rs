@@ -36,8 +36,16 @@ pub type Answer = Box<dyn FnOnce(Option<PathBuf>) + Send>;
 
 /// Asks for a file that goes to a server or comes from one. Works like [`pick`].
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn pick_local<W: HasWindowHandle + HasDisplayHandle>(window: &W, which: Local, answer: Answer) {
-    let dialog = rfd::FileDialog::new().set_parent(window);
+pub fn pick_local<W: HasWindowHandle + HasDisplayHandle>(
+    window: Option<&W>,
+    which: Local,
+    answer: Answer,
+) {
+    // eframe only gives us a native handle for the main window.
+    let mut dialog = rfd::FileDialog::new();
+    if let Some(window) = window {
+        dialog = dialog.set_parent(window);
+    }
     std::thread::spawn(move || {
         answer(match which {
             Local::Existing => dialog.set_title("Choose a file to upload").pick_file(),

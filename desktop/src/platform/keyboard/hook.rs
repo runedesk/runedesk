@@ -162,6 +162,7 @@ fn code(key: &KBDLLHOOKSTRUCT) -> Option<KeyCode> {
 
 #[cfg(test)]
 mod tests {
+    use egui::ViewportId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VK_CAPITAL, VK_F4, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NUMLOCK,
         VK_PAUSE, VK_RCONTROL, VK_RMENU, VK_SNAPSHOT, VK_VOLUME_UP,
@@ -215,10 +216,11 @@ mod tests {
             // SAFETY: the key is what Windows passes, and it is there during the call.
             unsafe { on_key(HC_ACTION as i32, WPARAM(WM_KEYDOWN as usize), key) }.0 == 1
         };
-        let heard = || keys.take().iter().map(|key| key.scancode).collect::<Vec<_>>();
+        let heard =
+            || keys.take_for(ViewportId::ROOT).iter().map(|key| key.scancode).collect::<Vec<_>>();
         LISTENER.set(Some(Listener { keys: keys.clone(), window: in_front }));
         assert!(!press(VK_LWIN, 0x5B, LLKHF_EXTENDED), "no desktop has the keyboard");
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         assert!(press(VK_LWIN, 0x5B, LLKHF_EXTENDED));
         assert!(press(VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP));
         assert!(!press(VK_LMENU, 0x38, LLKHF_ALTDOWN));

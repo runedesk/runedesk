@@ -45,6 +45,11 @@ impl Prompt {
         }
     }
 
+    /// A question that moved to another window needs focus there too.
+    pub fn moved(&mut self) {
+        self.ready = false;
+    }
+
     /// It is out of sight, and takes the keyboard again when it returns.
     pub fn leave(&mut self) {
         self.clear_secrets();

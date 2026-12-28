@@ -1,11 +1,13 @@
 //! Open sessions: the terminal, the buttons above it, and what takes its place
 //! while there is nothing to show yet.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use egui::{Align, Context, Id, Key, Layout, Modifiers, Rect, RichText, ScrollArea, Ui, UiBuilder};
 use fastframe_ui::{
-    AlertDialog, AlertDialogAction, Button, Input, Menu, MenuItem, Tooltip, tokens,
+    AlertDialog, AlertDialogAction, Button, Input, Menu, MenuItem, Notification, NotificationId,
+    NotificationPlacement, Notifications, Tooltip, tokens,
 };
 
 use super::desktop;
@@ -21,11 +23,12 @@ use super::statistics::{self, Statistics};
 use super::terminal::{self, Keyboard, Target, View};
 use super::widgets::{self, count};
 use super::{Action, Scene};
+use crate::files::{Answer, Ticket};
 use crate::model::Protocol;
 use crate::runtime;
 use crate::screen;
 use crate::terminal::input;
-use crate::workspace::{ConnectionId, Tab, TabId, TabState, Workspace, Zoom};
+use crate::workspace::{ConnectionId, Tab, TabId, TabState, Window, Workspace, Zoom};
 
 /// How much of a paste its confirmation shows.
 const PREVIEW_LINES: usize = 6;
@@ -42,14 +45,13 @@ pub struct Panes {
     drawers: HashMap<TabId, Tool>,
     /// What someone looked at last, for the key that shows the drawer again.
     last_tool: Tool,
-    /// The half of a split that was in front in the last pass.
-    front: Option<TabId>,
     /// Whether there are charts above the statistics, in every tab that has some.
     has_charts: bool,
 }
 
 #[derive(Default)]
 struct Pane {
+    messages: VecDeque<Message>,
     view: View,
     desktop: desktop::View,
     find: Option<Find>,
@@ -68,6 +70,35 @@ struct Pane {
     menu_is_open: bool,
     /// Only a phone shows it.
     keys: KeyRow,
+}
+
+/// Fastframe shows the same notifications in every viewport. Use it only in
+/// the main window. A detached tab has room beside its button instead.
+pub(super) enum Message {
+    Done(String, Instant),
+    Warning(String),
+    Error(String),
+    Unsaved(String),
+}
+
+impl Message {
+    fn notify(self, ctx: &Context, tab: TabId) {
+        let notice = match self {
+            Self::Done(text, _) => Notification::success(text),
+            Self::Warning(text) => Notification::warning(text).autohide(false),
+            Self::Error(text) => Notification::error(text).autohide(false),
+            Self::Unsaved(text) => Notification::warning(text)
+                .id(unsaved_message(tab))
+                .autohide(false)
+                // Leave room for the answers to the question about the text.
+                .placement(NotificationPlacement::BottomRight),
+        };
+        Notifications::push(ctx, notice);
+    }
+}
+
+fn unsaved_message(tab: TabId) -> NotificationId {
+    NotificationId::new(("unsaved text", tab))
 }
 
 /// The drawer, as the buttons above the terminal show it.
@@ -115,7 +146,7 @@ struct Paste {
 impl Panes {
     /// Whether a dialog of the session in front has the keyboard.
     pub fn has_dialog(&self, scene: &Scene) -> bool {
-        let front = scene.workspace.focused().and_then(|tab| self.panes.get(&tab.id));
+        let front = scene.front().and_then(|tab| self.panes.get(&tab.id));
         front.is_some_and(|pane| {
             pane.paste.is_some() || pane.files.has_dialog() || pane.forwards.has_dialog()
         })
@@ -136,7 +167,7 @@ impl Panes {
 
     /// Hides the drawer of the session in front. Returns whether there was one.
     pub fn hide_drawer(&mut self, scene: &Scene) -> bool {
-        let Some(front) = scene.workspace.focused() else { return false };
+        let Some(front) = scene.front() else { return false };
         let is_shown = self.drawers.contains_key(&front.id);
         self.close_drawer(scene, front.id);
         if let Some(pane) = self.panes.get_mut(&front.id).filter(|_| is_shown) {
@@ -149,6 +180,45 @@ impl Panes {
     fn close_drawer(&mut self, scene: &Scene, tab: TabId) {
         let entry = scene.workspace.strip_entry(tab);
         self.drawers.retain(|id, _| scene.workspace.strip_entry(*id) != entry);
+    }
+
+    pub fn received(&mut self, tab: TabId, ticket: Ticket, answer: Answer) {
+        let pane = self.panes.entry(tab).or_default();
+        pane.files.receive(ticket, answer, &mut pane.messages);
+    }
+
+    pub fn error(&mut self, tab: TabId, problem: String) {
+        self.panes.entry(tab).or_default().messages.push_back(Message::Error(problem));
+    }
+
+    /// One message at a time, also from the other half of a split.
+    pub fn message(&mut self, ui: &mut Ui, scene: &Scene) {
+        if egui::Popup::is_any_open(ui.ctx()) {
+            return;
+        }
+        for tab in scene.workspace.tabs().iter().filter(|tab| tab.window == scene.window) {
+            let Some(pane) = self.panes.get_mut(&tab.id) else { continue };
+            let Some(message) = pane.messages.front() else { continue };
+            let text = match message {
+                Message::Done(text, since) => {
+                    let left = Duration::from_secs(4).saturating_sub(since.elapsed());
+                    if left.is_zero() {
+                        pane.messages.pop_front();
+                        ui.ctx().request_repaint();
+                        continue;
+                    }
+                    ui.ctx().request_repaint_after(left);
+                    text
+                }
+                Message::Warning(text) | Message::Error(text) | Message::Unsaved(text) => text,
+            };
+            let dismiss = widgets::icon_button(ui, Icon::Close, "Dismiss message", None);
+            ui.add(egui::Label::new(text.as_str()).truncate()).on_hover_text(text);
+            if dismiss.clicked() {
+                pane.messages.pop_front();
+            }
+            break;
+        }
     }
 
     /// The files of a tab, whether or not they are on the screen.
@@ -166,6 +236,8 @@ impl Panes {
             let can_ask = tab.state == TabState::Open && has_files;
             (can_ask && pane.files.has_to_stay()).then_some(*id)
         })?;
+        let entry = workspace.strip_entry(tab);
+        self.drawers.retain(|id, _| workspace.strip_entry(*id) != entry);
         self.drawers.insert(tab, Tool::Files);
         Some(tab)
     }
@@ -174,12 +246,33 @@ impl Panes {
         &mut self.panes.entry(tab).or_default().desktop
     }
 
-    /// Nobody uses any of the remote desktops now.
-    pub fn leave_desktops(&mut self, scene: &mut Scene) {
+    pub fn moved(&mut self, workspace: &Workspace, window: Window) {
+        for tab in workspace.tabs().iter().filter(|tab| tab.window == window) {
+            if let Some(pane) = self.panes.get_mut(&tab.id) {
+                pane.prompt.moved();
+                if pane.drawer_owns_keyboard
+                    || pane.files.has_dialog()
+                    || tab.session.fields.protocol == Protocol::Sftp
+                {
+                    pane.files.moved();
+                }
+                pane.desktop.moved();
+                if let Some(find) = &mut pane.find {
+                    find.wants_keyboard = find.had_keyboard;
+                }
+            }
+        }
+    }
+
+    /// Do this before moving a pane, too. Its old window may never draw it again.
+    pub fn leave_window(&mut self, scene: &mut Scene) {
         let workspace = scene.workspace;
         for (id, pane) in &mut self.panes {
-            if let Some(tab) = workspace.tab(*id) {
+            if let Some(tab) = workspace.tab(*id).filter(|tab| tab.window == scene.window) {
                 pane.desktop.let_go(scene, tab);
+                if let Some(target) = target(scene, *id) {
+                    pane.view.leave(scene, target);
+                }
             }
         }
     }
@@ -202,15 +295,23 @@ impl Panes {
     pub fn tidy(&mut self, ctx: &Context, scene: &mut Scene) {
         self.panes.retain(|id, _| scene.workspace.tab(*id).is_some());
         self.drawers.retain(|id, _| scene.workspace.tab(*id).is_some());
-        let front = scene.workspace.focused().map(|tab| tab.id);
+        let front = scene.front().map(|tab| tab.id);
         for (id, pane) in &mut self.panes {
             let Some(tab) = scene.workspace.tab(*id) else { continue };
-            pane.files.keep_up(ctx, tab);
-            pane.forwards.keep_up(ctx, tab);
+            if tab.window != scene.window {
+                continue;
+            }
+            pane.files.keep_up(tab, &mut pane.messages);
+            pane.forwards.keep_up(tab, &mut pane.messages);
+            if scene.window == Window::Main {
+                for message in pane.messages.drain(..) {
+                    message.notify(ctx, tab.id);
+                }
+            }
             pane.statistics.keep_up(tab);
             let is_visible = scene.workspace.is_visible(*id);
             let is_all_files = is_visible && tab.session.fields.protocol == Protocol::Sftp;
-            let tool = self.drawers.get(id).copied().filter(|_| front == Some(*id));
+            let tool = self.drawers.get(id).copied().filter(|_| is_visible && front == Some(*id));
             let tool = tool.filter(|tool| offers(tab, *tool));
             if !is_all_files && tool != Some(Tool::Files) {
                 pane.files.leave(scene);
@@ -219,10 +320,12 @@ impl Panes {
                 pane.forwards.leave();
             }
             pane.drawer_owns_keyboard &= tool.is_some();
+            if !is_visible || !has_statistics(scene, tab) {
+                pane.statistics.leave(scene);
+            }
             if is_visible {
                 continue;
             }
-            pane.statistics.leave(scene);
             pane.prompt.leave();
             if let Some(target) = target(scene, *id) {
                 pane.view.leave(scene, target);
@@ -235,13 +338,22 @@ impl Panes {
 
     /// Shows the session in front, and the one beside it.
     pub fn show(&mut self, ui: &mut Ui, scene: &mut Scene) {
-        let Some(left) = scene.workspace.focused().and_then(|tab| {
+        let Some(left) = scene.front().and_then(|tab| {
             scene.workspace.strip_entry(tab.id).and_then(|entry| scene.workspace.tab(entry))
         }) else {
             return;
         };
         let right = scene.workspace.right_half(left.id);
-        if !phone::is_typing(ui.ctx()) {
+        let covered = scene.is_narrow
+            && [Some(left), right]
+                .into_iter()
+                .flatten()
+                .any(|half| self.drawers.contains_key(&half.id));
+        if covered {
+            for half in [Some(left), right].into_iter().flatten() {
+                self.statistics(half.id).leave(scene);
+            }
+        } else if !phone::is_typing(ui.ctx()) {
             self.show_statistics(ui, scene, left, right);
         }
         let has_drawer = self.drawer(ui, scene, left, right);
@@ -269,7 +381,7 @@ impl Panes {
                 self.panes.entry(half.id).or_default().statistics.enter(scene, half);
             }
         }
-        let front = scene.workspace.focused().filter(|tab| has_statistics(scene, tab));
+        let front = scene.front().filter(|tab| has_statistics(scene, tab));
         let Some(front) = front else { return };
         let statistics = &mut self.panes.entry(front.id).or_default().statistics;
         let name = right.map(|_| front.session.fields.name.as_str());
@@ -302,7 +414,7 @@ impl Panes {
             return false;
         };
         self.drawers.extend(halves().map(|half| (half.id, tool)));
-        let Some(front) = scene.workspace.focused().filter(|tab| offers(tab, tool)) else {
+        let Some(front) = scene.front().filter(|tab| offers(tab, tool)) else {
             return false;
         };
         let half = right.map(|right| if right.id == front.id { "right half" } else { "left half" });
@@ -333,11 +445,13 @@ impl Panes {
     /// Only the half in front has the keyboard. A control in the other half can
     /// still get it, by Tab or from a screen reader, and brings that half along.
     fn settle_keyboard(&mut self, ui: &Ui, scene: &mut Scene, halves: [(TabId, Rect); 2]) {
-        let Some(front) = scene.workspace.focused().map(|tab| tab.id) else { return };
+        let Some(front) = scene.front().map(|tab| tab.id) else { return };
         if scene.dialog {
             return;
         }
-        let changed = self.front.replace(front) != Some(front);
+        let last = Id::unique("front-half").with(scene.window);
+        let changed = ui.data(|data| data.get_temp(last)) != Some(front);
+        ui.data_mut(|data| data.insert_temp(last, front));
         let Some(control) = ui.memory(|memory| memory.focused()) else { return };
         let place = ui.ctx().read_response(control).and_then(|control| {
             let inside = |area: &Rect| area.contains_rect(control.rect);
@@ -356,7 +470,7 @@ impl Panes {
     fn pane(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab, area: Rect) {
         let Some(target) = target(scene, tab.id) else { return };
         let pane = self.panes.entry(tab.id).or_default();
-        let in_front = scene.workspace.focused().is_some_and(|front| front.id == tab.id);
+        let in_front = scene.front().is_some_and(|front| front.id == tab.id);
         let shown = self.drawers.get(&tab.id).copied();
         let shown = shown.filter(|tool| in_front && offers(tab, *tool));
         let last = Some(self.last_tool).filter(|tool| offers(tab, *tool));
@@ -382,12 +496,17 @@ impl Panes {
     }
 
     pub fn dialogs(&mut self, ctx: &Context, scene: &mut Scene) {
-        let Some(target) = scene.workspace.focused().and_then(|tab| target(scene, tab.id)) else {
+        let Some(target) = scene.front().and_then(|tab| target(scene, tab.id)) else {
             return;
         };
         if let Some(pane) = self.panes.get_mut(&target.tab.id) {
             pane.confirm_paste(ctx, scene, target);
-            pane.files.dialogs(ctx, scene, target.tab);
+            if pane.files.has_dialog() {
+                // The text that was waiting for its connection is back.
+                Notifications::dismiss(ctx, unsaved_message(target.tab.id));
+                pane.messages.retain(|message| !matches!(message, Message::Unsaved(_)));
+                pane.files.dialogs(ctx, scene, target.tab);
+            }
             pane.forwards.dialogs(ctx, scene, target.tab);
         }
     }
@@ -785,7 +904,7 @@ impl Pane {
             }
         });
         if scene.opens_in_viewer(fields) && ui.add(Button::new(widgets::open_viewer())).clicked() {
-            scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port));
+            scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port, Some(tab.id)));
         }
     }
 

@@ -1,6 +1,6 @@
 # RuneDesk
 
-SSH, files over SFTP, and remote desktops (RDP) in one window, for Windows, Linux, macOS, Android and iOS. Sessions stay on this device. There is no account and no server behind it.
+SSH, files over SFTP, and remote desktops (RDP) in one app, for Windows, Linux, macOS, Android and iOS. Sessions stay on this device. There is no account and no server behind it.
 
 RuneDesk is written in Rust and is open source, under the [Apache License 2.0](LICENSE).
 
@@ -12,6 +12,7 @@ RuneDesk is written in Rust and is open source, under the [Apache License 2.0](L
 - **Files** beside the terminal or in a tab of their own, with downloads and uploads. Text files open right there, to change and save them. The files and the terminal go to the same folder, unless you turn that off.
 - **Port forwards** in both directions, and a bar below each terminal that shows how busy a Linux server is.
 - **Remote desktops** with text and pictures on the clipboard, sound, and one shared folder, each only if the session says so.
+- **Separate windows** on Windows, Linux and macOS. Drag a tab out to see sessions side by side. Close its window to put the tab back.
 - **Jump hosts** for all three: a session can connect through another saved SSH session.
 - **Folders** for sessions, in any order, or one list of all of them.
 - **Saved passwords and keys**, protected by Windows, by the Secret Service on Linux, or by the keychain of a Mac.

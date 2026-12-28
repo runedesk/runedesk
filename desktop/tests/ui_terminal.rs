@@ -68,6 +68,20 @@ fn asked(options: Options, question: Question) -> (Desktop, Connect) {
     (desktop, connect)
 }
 
+#[test]
+fn the_question_moves_with_its_session_and_still_has_the_keyboard() {
+    let (mut desktop, connect) = asked(shared(), password(None));
+    desktop.type_text("one");
+    let mut child = desktop.detach("web-a");
+    child.step();
+    child.step();
+    assert!(child.paints("Password for"));
+    assert!(!desktop.shows("Password for"));
+    child.send(Input_::Text("two".into()));
+    child.press(Modifiers::NONE, Key::Enter);
+    assert_eq!(given(&desktop, &connect), [["onetwo"]]);
+}
+
 /// Nobody is here for an hour, and then someone is.
 fn lock_and_unlock(desktop: &mut Desktop) {
     desktop.skip(Duration::from_secs(60 * 60));
@@ -683,6 +697,27 @@ fn canceling_a_connection_stops_it_and_keeps_its_tab() {
     assert!(desktop.shows("You canceled this connection."), "it cannot open any more");
     desktop.click("Connect again");
     assert_eq!(desktop.connects().len(), 2);
+}
+
+#[test]
+fn a_question_about_a_paste_stays_with_the_terminal() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    let mut child = desktop.detach("web-a");
+    child.step();
+    child.send(Input_::Paste("first\nsecond".into()));
+    for _ in 0..3 {
+        child.step();
+    }
+    assert!(child.paints("Paste 2 lines"));
+    desktop.window.run_ok();
+    assert!(!desktop.shows("Paste 2 lines"));
+    assert_eq!(desktop.typed(&connect), "");
+    child.close();
+    desktop.window.input_mut().focused = true;
+    desktop.window.run_ok();
+    desktop.click("Paste");
+    assert_eq!(desktop.typed(&connect), "first\rsecond");
 }
 
 #[test]

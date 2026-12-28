@@ -178,7 +178,7 @@ fn copies() -> PathBuf {
 }
 
 /// Works like the one for computers, but new files go to where the system keeps downloads.
-pub fn pick_local<W>(_window: &W, which: Local, answer: Answer) {
+pub fn pick_local<W>(_window: Option<&W>, which: Local, answer: Answer) {
     match which {
         Local::Existing => system::choose(answer),
         Local::New(name) => {

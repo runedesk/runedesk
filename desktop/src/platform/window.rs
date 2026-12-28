@@ -1,8 +1,12 @@
 //! How large the window is when it opens and where, how the system finds it, and what
 //! happens when there is none.
 
-use egui::{Rect, Vec2, ViewportBuilder, vec2};
+use egui::{
+    Context, Rect, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, vec2,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::window::WindowId;
 
 /// The window a dialog of the system belongs to, so it opens in front of it.
 /// Zero where the system does not need to know.
@@ -15,6 +19,56 @@ impl ParentWindow {
             Ok(RawWindowHandle::Win32(window)) => Self(window.hwnd.get()),
             _ => Self(0),
         }
+    }
+}
+
+/// On Wayland a window cannot take the front by itself. There the system
+/// only marks it. Everywhere else the last command undoes the mark.
+pub fn raise(ctx: &Context, window: ViewportId) {
+    let attention = ViewportCommand::RequestUserAttention(UserAttentionType::Critical);
+    for command in [ViewportCommand::Minimized(false), attention, ViewportCommand::Focus] {
+        ctx.send_viewport_cmd_to(window, command);
+    }
+}
+
+/// winit still reports motion outside the window during a drag. But after
+/// CursorLeft, egui-winit forgets the position and can miss the button going up.
+/// Let it hear of the release first, even when no more motion comes.
+#[derive(Default)]
+pub(super) struct Pointer {
+    pressed: Option<WindowId>,
+    left: Option<DeviceId>,
+}
+
+impl Pointer {
+    pub fn forward(&mut self, id: WindowId, event: WindowEvent, mut send: impl FnMut(WindowEvent)) {
+        use ElementState::{Pressed, Released};
+        use MouseButton::Left;
+        use WindowEvent::{CursorEntered, CursorLeft, Focused, MouseInput};
+
+        match event {
+            MouseInput { button: Left, state: Pressed, .. } => {
+                self.pressed = Some(id);
+                self.left = None;
+            }
+            CursorLeft { device_id } if self.pressed == Some(id) => {
+                self.left = Some(device_id);
+                return;
+            }
+            CursorEntered { .. } if self.pressed == Some(id) => self.left = None,
+            MouseInput { button: Left, state: Released, .. } | Focused(false)
+                if self.pressed == Some(id) =>
+            {
+                self.pressed = None;
+                send(event);
+                if let Some(device_id) = self.left.take() {
+                    send(CursorLeft { device_id });
+                }
+                return;
+            }
+            _ => {}
+        }
+        send(event);
     }
 }
 
@@ -95,6 +149,29 @@ mod tests {
     use egui::{Pos2, pos2};
 
     use super::*;
+
+    #[test]
+    fn a_button_can_go_up_outside_the_window() {
+        let mut pointer = Pointer::default();
+        let window = WindowId::dummy();
+        let device_id = DeviceId::dummy();
+        let button =
+            |state| WindowEvent::MouseInput { device_id, state, button: MouseButton::Left };
+        let down = button(ElementState::Pressed);
+        let up = button(ElementState::Released);
+        let left = WindowEvent::CursorLeft { device_id };
+        let back = WindowEvent::CursorEntered { device_id };
+        let mut heard = Vec::new();
+        for event in [down.clone(), left.clone(), up.clone()] {
+            pointer.forward(window, event, |event| heard.push(event));
+        }
+        assert_eq!(heard, [down.clone(), up.clone(), left.clone()]);
+        heard.clear();
+        for event in [down.clone(), left, back.clone(), up.clone()] {
+            pointer.forward(window, event, |event| heard.push(event));
+        }
+        assert_eq!(heard, [down, back, up]);
+    }
 
     /// The size, the smallest size and the position of a window that asks for
     /// what RuneDesk 0.1 did.

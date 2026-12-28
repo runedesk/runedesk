@@ -44,6 +44,7 @@ pub enum Jump {
     /// For the open session in front.
     Rename(TabId),
     Duplicate(TabId),
+    Detach(TabId),
     Split(TabId),
     Edit(SessionId),
 }
@@ -68,6 +69,7 @@ impl Jump {
         rename
             .into_iter()
             .chain(duplicate)
+            .chain(front.filter(|_| !scene.is_phone).map(|tab| Self::Detach(tab.id)))
             .chain(split)
             .chain(edit)
             .chain(local)
@@ -90,6 +92,7 @@ impl Jump {
             Self::Lock => "Lock RuneDesk",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Rename(_) => "Rename this tab",
+            Self::Detach(_) => "Detach this tab",
             Self::Duplicate(_) => "Duplicate this session",
             Self::Split(_) => "Split this session",
             Self::Edit(_) => "Edit this session",
@@ -107,6 +110,7 @@ impl Jump {
             Self::ImportSshConfig => Icon::Upload,
             Self::Lock => Icon::Lock,
             Self::Shortcuts => Icon::Bolt,
+            Self::Detach(_) => Icon::Monitor,
             Self::Duplicate(_) => Icon::Copy,
             Self::Split(_) => Icon::Split,
             Self::Rename(_) | Self::Edit(_) => Icon::Edit,
@@ -133,6 +137,7 @@ impl Jump {
             Self::Lock => Action::Lock,
             Self::Shortcuts => Action::ShowShortcuts,
             Self::Rename(tab) => Action::AskTabName(*tab),
+            Self::Detach(tab) => Action::Detach(*tab, None),
             Self::Duplicate(tab) => Action::Duplicate(*tab),
             Self::Split(tab) => Action::Split(*tab),
             Self::Edit(id) => Action::Edit(id.clone()),

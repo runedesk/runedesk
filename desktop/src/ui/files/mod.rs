@@ -5,19 +5,21 @@ mod list;
 mod text;
 mod transfers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::time::Instant;
 
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{Align, Context, Key, Label, Layout, Modifiers, RichText, ScrollArea, Ui, UiBuilder};
 use fastframe_ui::{
-    Breadcrumb, Button, Empty, Input, Menu, MenuItem, MenuUi, Notification, NotificationId,
-    NotificationPlacement, Notifications, Toggle, toggle_styles::Checkbox, tokens,
+    Breadcrumb, Button, Empty, Input, Menu, MenuItem, MenuUi, Toggle, toggle_styles::Checkbox,
+    tokens,
 };
 
 use super::drawer::{bar, left};
 use super::icons::Icon;
 use super::keys::{self, Command, Place};
+use super::pane::Message as Notice;
 use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::files::{Answer, FileName, Listing, Order, RemotePath, Ticket, Work};
@@ -153,6 +155,13 @@ impl Browser {
         self.list.wants_keyboard = true;
     }
 
+    pub fn moved(&mut self) {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.moved();
+        }
+        self.list.wants_keyboard = true;
+    }
+
     /// The files are out of sight.
     pub fn leave(&mut self, scene: &mut Scene) {
         self.watch(scene, None);
@@ -164,7 +173,7 @@ impl Browser {
 
     /// Drops what belongs to a connection that is over. Call it in every pass,
     /// also while this is out of sight.
-    pub fn keep_up(&mut self, ctx: &Context, tab: &Tab) {
+    pub fn keep_up(&mut self, tab: &Tab, messages: &mut VecDeque<Notice>) {
         let is_new = tab.state == TabState::Open && self.connection.is_none();
         if is_new && self.route.as_ref().is_some_and(|before| *before != Server::route(tab)) {
             // None of these files may be taken for one over there.
@@ -186,7 +195,7 @@ impl Browser {
             let name = &tab.session.fields.name;
             let message =
                 format!("{name} disconnected before {} finished.", count(cut, "transfer"));
-            Notifications::push(ctx, Notification::warning(message).autohide(false));
+            messages.push_back(Notice::Warning(message));
         }
         match &mut self.dialog {
             Some(Dialog::Text(text)) if text.is_changed() => {
@@ -196,12 +205,7 @@ impl Browser {
                     text.name(),
                     tab.session.fields.name
                 );
-                let message = Notification::warning(message)
-                    .id(unsaved_message(tab.id))
-                    .autohide(false)
-                    // Elsewhere it could cover the answers of the question about the text.
-                    .placement(NotificationPlacement::BottomRight);
-                Notifications::push(ctx, message);
+                messages.push_back(Notice::Unsaved(message));
             }
             dialog => *dialog = None,
         }
@@ -236,7 +240,7 @@ impl Browser {
     }
 
     /// Takes in what came of an order.
-    pub fn receive(&mut self, ctx: &Context, ticket: Ticket, answer: Answer) {
+    pub fn receive(&mut self, ticket: Ticket, answer: Answer, messages: &mut VecDeque<Notice>) {
         if self.visit.as_ref().is_some_and(|(visit, _)| *visit == ticket) {
             return self.arrive(answer);
         }
@@ -249,16 +253,19 @@ impl Browser {
             }
             return;
         }
-        let News { changed, failure, question } = self.transfers.receive(ctx, ticket, answer);
+        let News { changed, failure, question, done } = self.transfers.receive(ticket, answer);
+        if let Some(done) = done {
+            messages.push_back(Notice::Done(done, Instant::now()));
+        }
         if let Some(failure) = failure {
             if self.is_shown {
                 self.failures.push(failure);
             } else {
-                Notifications::push(ctx, Notification::error(failure).autohide(false));
+                messages.push_back(Notice::Error(failure));
             }
         }
         if let Some(question) = question.filter(|_| !self.is_shown) {
-            Notifications::push(ctx, Notification::warning(question).autohide(false));
+            messages.push_back(Notice::Warning(question));
         }
         let here = self.listing.as_ref().map(|listing| &listing.folder);
         if changed.is_some() && changed.as_ref() == here {
@@ -744,13 +751,8 @@ impl Browser {
     }
 
     pub fn dialogs(&mut self, ctx: &Context, scene: &mut Scene, tab: &Tab) {
-        if !self.has_dialog() {
-            return;
-        }
-        // What it says is over once the text is back.
-        Notifications::dismiss(ctx, unsaved_message(tab.id));
         let Some(mut dialog) = self.dialog.take() else { return };
-        match dialog.show(ctx) {
+        match dialog.show(ctx, tab.id) {
             Wish::Stay => self.dialog = Some(dialog),
             Wish::Close => {}
             Wish::Change(work, name) => {
@@ -760,11 +762,6 @@ impl Browser {
             }
         }
     }
-}
-
-/// The message about a text that waits for its connection.
-fn unsaved_message(tab: TabId) -> NotificationId {
-    NotificationId::new(("unsaved text", tab))
 }
 
 /// Says why nothing is followed, if neither the server nor the shell tells where the

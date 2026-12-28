@@ -207,6 +207,11 @@ impl View {
         picture.translate(vec2(0.0, -above))
     }
 
+    /// The new window does not know who had the keyboard in the old one.
+    pub fn moved(&mut self) {
+        self.ready = false;
+    }
+
     /// The desktop is out of sight, or something else took its place.
     pub fn leave(&mut self, scene: &mut Scene, target: Target) {
         self.ready = false;

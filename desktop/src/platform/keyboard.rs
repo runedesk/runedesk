@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use eframe::UserEvent;
-use egui::{Context, Modifiers};
+use egui::{Context, Modifiers, ViewportId};
 use parking_lot::Mutex;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, StartCause, WindowEvent};
@@ -71,6 +71,7 @@ pub struct RawKeys(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     claim: Claim,
+    viewport: ViewportId,
     waiting: Vec<Waiting>,
     /// What is down over there.
     sent: Vec<u16>,
@@ -94,6 +95,11 @@ struct Waiting {
 }
 
 impl State {
+    fn take(&mut self) -> Vec<RawKey> {
+        self.clicks = 0;
+        std::mem::take(&mut self.waiting).into_iter().map(|waiting| waiting.key).collect()
+    }
+
     fn is_claimed(&self) -> bool {
         self.claim != Claim::Nothing
     }
@@ -227,21 +233,34 @@ impl RawKeys {
         self.0.lock().window = Some(window);
     }
 
-    /// What a remote desktop gets from now on.
-    pub fn claim(&self, claim: Claim) {
+    fn release(&self) {
         let mut state = self.0.lock();
-        state.claim = claim;
-        if !state.is_claimed() {
-            // Whoever leaves a desktop lets go of everything there.
-            state.sent.clear();
-        }
+        state.claim = Claim::Nothing;
+        state.sent.clear();
+        state.waiting.clear();
+        state.taken.clear();
+        state.clicks = 0;
     }
 
-    /// What came since the last time.
-    pub fn take(&self) -> Vec<RawKey> {
+    /// Only the window with the keyboard can give it up. A repaint of another
+    /// window must neither take its keys nor change its claim.
+    pub fn claim_for(&self, viewport: ViewportId, claim: Claim) {
         let mut state = self.0.lock();
-        state.clicks = 0;
-        std::mem::take(&mut state.waiting).into_iter().map(|waiting| waiting.key).collect()
+        if state.viewport != viewport && claim == Claim::Nothing {
+            return;
+        }
+        if state.viewport != viewport || claim == Claim::Nothing {
+            state.waiting.clear();
+            state.sent.clear();
+            state.clicks = 0;
+        }
+        state.viewport = viewport;
+        state.claim = claim;
+    }
+
+    pub fn take_for(&self, viewport: ViewportId) -> Vec<RawKey> {
+        let mut state = self.0.lock();
+        if state.viewport == viewport { state.take() } else { Vec::new() }
     }
 
     /// Passes on a key of which the window heard. Returns whether it was for a remote
@@ -263,8 +282,13 @@ impl RawKeys {
 
     fn change(&self, change: impl FnOnce(&mut State) -> (bool, Option<Context>)) -> bool {
         // Drawing needs locks of its own.
-        let (is_ours, window) = change(&mut self.0.lock());
-        window.inspect(Context::request_repaint);
+        let mut state = self.0.lock();
+        let (is_ours, window) = change(&mut state);
+        let viewport = state.viewport;
+        drop(state);
+        if let Some(ctx) = window {
+            ctx.request_repaint_of(viewport);
+        }
         is_ours
     }
 }
@@ -307,6 +331,8 @@ pub struct WithRawKeys<App> {
     keys: RawKeys,
     /// Whether the Command key of a Mac is down. Shortcuts with it are for this computer.
     is_command_held: bool,
+    focused: Option<WindowId>,
+    pointer: super::window::Pointer,
     /// What happened to the window before there was one, which Android can report. eframe
     /// would end the program. Nothing is held back any more once there is a window.
     early: Option<Vec<(WindowId, WindowEvent)>>,
@@ -322,6 +348,8 @@ impl<App> WithRawKeys<App> {
             app,
             keys,
             is_command_held: false,
+            focused: None,
+            pointer: super::window::Pointer::default(),
             early: Some(Vec::new()),
             #[cfg(target_os = "android")]
             held: ModifiersState::empty(),
@@ -372,7 +400,10 @@ impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithR
         }
         #[cfg(target_os = "ios")]
         let event = as_typed(event);
+        // winit can switch windows before either of them paints again.
+        let elsewhere = self.focused.is_some_and(|front| front != id);
         match &event {
+            WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_) if elsewhere => {}
             WindowEvent::KeyboardInput { event: key, is_synthetic, .. } => {
                 let pressed = key.state == ElementState::Pressed;
                 #[cfg(target_os = "android")]
@@ -402,10 +433,20 @@ impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithR
             WindowEvent::ModifiersChanged(held) => {
                 self.is_command_held = cfg!(target_os = "macos") && held.state().super_key();
             }
-            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => self.keys.click(),
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } if !elsewhere => {
+                self.keys.click()
+            }
+            WindowEvent::Focused(true) => {
+                if elsewhere {
+                    self.keys.release();
+                }
+                self.focused = Some(id);
+            }
             // Whatever is still down goes up somewhere else, such as on the lock screen.
-            WindowEvent::Focused(false) => {
-                self.keys.0.lock().taken.clear();
+            WindowEvent::Focused(false) if !elsewhere => {
+                self.focused = None;
+                self.is_command_held = false;
+                self.keys.release();
                 #[cfg(target_os = "android")]
                 {
                     self.held = ModifiersState::empty();
@@ -413,7 +454,22 @@ impl<App: ApplicationHandler<UserEvent>> ApplicationHandler<UserEvent> for WithR
             }
             _ => {}
         }
-        self.app.window_event(event_loop, id, event);
+        // eframe skips the callback of a hidden child. The main window
+        // still has to let go of its keys and stop its statistics.
+        let changed = matches!(
+            event,
+            WindowEvent::Focused(_)
+                | WindowEvent::Occluded(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::CloseRequested
+        );
+        self.pointer.forward(id, event, |event| self.app.window_event(event_loop, id, event));
+        if changed {
+            let window = self.keys.0.lock().window.clone();
+            if let Some(ctx) = window {
+                ctx.request_repaint_of(ViewportId::ROOT);
+            }
+        }
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
@@ -714,14 +770,30 @@ mod tests {
     use super::*;
 
     fn waiting(keys: &RawKeys) -> Vec<(u16, bool)> {
-        keys.take().into_iter().map(|key| (key.scancode, key.pressed)).collect()
+        keys.take_for(ViewportId::ROOT).into_iter().map(|key| (key.scancode, key.pressed)).collect()
+    }
+
+    #[test]
+    fn a_repaint_of_another_window_does_not_take_the_keys() {
+        let first = ViewportId::from_hash_of("first");
+        let second = ViewportId::from_hash_of("second");
+        let keys = RawKeys::default();
+        keys.claim_for(first, Claim::InWindow);
+        keys.key(KeyCode::KeyA, true, false);
+        keys.claim_for(second, Claim::Nothing);
+        assert!(keys.take_for(second).is_empty());
+        assert!(keys.key(KeyCode::KeyA, false, false));
+        assert_eq!(keys.take_for(first).len(), 2);
+        keys.key(KeyCode::KeyB, true, false);
+        keys.claim_for(second, Claim::FullScreen);
+        assert!(keys.take_for(second).is_empty(), "the old key was for the other desktop");
     }
 
     #[test]
     fn keys_belong_to_a_desktop_only_while_it_has_the_keyboard() {
         let keys = RawKeys::default();
         assert!(!keys.key(KeyCode::KeyA, true, false));
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         assert!(!keys.key(KeyCode::KeyA, true, true), "it is still held from before");
         assert!(!keys.key(KeyCode::KeyA, false, false));
         assert!(keys.key(KeyCode::KeyB, true, false));
@@ -756,9 +828,9 @@ mod tests {
     #[test]
     fn a_key_that_went_up_unheard_works_again() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         keys.key(KeyCode::Home, true, false);
-        keys.claim(Claim::Nothing);
+        keys.claim_for(ViewportId::ROOT, Claim::Nothing);
         assert!(!keys.key(KeyCode::Home, true, false));
         assert!(!keys.key(KeyCode::Home, false, false));
     }
@@ -768,7 +840,7 @@ mod tests {
     fn print_screen_goes_down_before_it_goes_up() {
         let keys = RawKeys::default();
         assert!(!keys.key(KeyCode::PrintScreen, false, false));
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         assert!(keys.key(KeyCode::PrintScreen, false, false));
         assert_eq!(waiting(&keys), [(0xE037, true), (0xE037, false)]);
     }
@@ -776,10 +848,10 @@ mod tests {
     #[test]
     fn a_key_that_went_down_over_there_never_types_here() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         keys.key(KeyCode::Home, true, false);
-        keys.take();
-        keys.claim(Claim::Nothing);
+        keys.take_for(ViewportId::ROOT);
+        keys.claim_for(ViewportId::ROOT, Claim::Nothing);
         assert!(keys.key(KeyCode::Home, true, true));
         assert!(keys.key(KeyCode::Home, false, false));
         assert_eq!(waiting(&keys), [], "nobody waits for it");
@@ -804,7 +876,7 @@ mod tests {
         for (_, key) in &holds {
             assert!(!early(keys, *key, true, NONE, 0), "the system needs to know {key:?}");
         }
-        keys.take();
+        keys.take_for(ViewportId::ROOT);
         let is_taken = early(keys, key, true, held, 0);
         let is_taken_at_the_end = early(keys, key, false, NONE, 0);
         assert_eq!(is_taken_at_the_end, is_taken, "{key:?} goes up where it went down");
@@ -840,7 +912,7 @@ mod tests {
         ];
         for claim in [Claim::Nothing, Claim::InWindow, Claim::FullScreen] {
             let keys = RawKeys::default();
-            keys.claim(claim);
+            keys.claim_for(ViewportId::ROOT, claim);
             let expected = |scancode, is_there| match is_there {
                 true => vec![(scancode, true), (scancode, false)],
                 false => Vec::new(),
@@ -860,7 +932,7 @@ mod tests {
     #[test]
     fn the_system_never_misses_half_of_a_key() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         // It went down as an ordinary key.
         assert!(!early(&keys, KeyCode::F4, true, NONE, 0));
         assert!(!early(&keys, KeyCode::AltLeft, true, NONE, 0));
@@ -877,11 +949,11 @@ mod tests {
     #[test]
     fn a_key_held_past_the_end_of_a_desktop_does_nothing_here() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         early(&keys, KeyCode::AltLeft, true, NONE, 0);
         assert!(early(&keys, KeyCode::F4, true, ALT, 0));
-        keys.claim(Claim::Nothing);
-        keys.take();
+        keys.claim_for(ViewportId::ROOT, Claim::Nothing);
+        keys.take_for(ViewportId::ROOT);
         // It would close this window.
         assert!(early(&keys, KeyCode::F4, true, ALT, 0));
         assert!(early(&keys, KeyCode::F4, false, ALT, 0));
@@ -892,7 +964,7 @@ mod tests {
     #[test]
     fn alt_from_before_still_means_something_here() {
         let keys = RawKeys::default();
-        keys.claim(Claim::FullScreen);
+        keys.claim_for(ViewportId::ROOT, Claim::FullScreen);
         for key in [KeyCode::Tab, KeyCode::Escape, KeyCode::F4] {
             assert!(!early(&keys, key, true, ALT, 0), "{key:?}");
             assert!(!early(&keys, key, false, ALT, 0), "{key:?}");
@@ -903,7 +975,7 @@ mod tests {
     #[test]
     fn a_key_from_before_is_not_for_the_desktop() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         let key = Some(KeyCode::KeyA);
         let repeat = EarlyKey { key, pressed: true, repeated: true, held: NONE, at: 0 };
         assert!(!keys.early_key(repeat));
@@ -922,7 +994,7 @@ mod tests {
     #[test]
     fn nothing_arrives_twice_or_in_another_order() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         // The window is busy meanwhile, and hears of the ones that it may hear of later.
         early(&keys, KeyCode::AltLeft, true, NONE, 10);
         early(&keys, KeyCode::F4, true, ALT, 20);
@@ -938,7 +1010,7 @@ mod tests {
     #[test]
     fn a_key_arrives_once_when_the_clock_has_moved_on_in_between() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         early(&keys, KeyCode::KeyA, true, NONE, 100);
         assert!(late(&keys, KeyCode::KeyA, true, 116));
         early(&keys, KeyCode::KeyA, false, NONE, 116);
@@ -950,7 +1022,7 @@ mod tests {
     #[test]
     fn a_ctrl_that_nobody_pressed_stays_here() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         let made_up = |pressed, at| {
             keys.early_key(EarlyKey { key: None, pressed, repeated: false, held: NONE, at })
         };
@@ -965,7 +1037,7 @@ mod tests {
     #[test]
     fn the_window_helps_out_when_the_hook_hears_nothing() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         assert!(late(&keys, KeyCode::KeyA, true, 10), "there is no hook yet");
         early(&keys, KeyCode::KeyA, false, NONE, 20);
         assert!(late(&keys, KeyCode::KeyA, false, 20));
@@ -981,7 +1053,7 @@ mod tests {
     #[test]
     fn a_hook_is_not_gone_when_the_clock_starts_again() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         early(&keys, KeyCode::KeyA, true, NONE, u32::MAX);
         early(&keys, KeyCode::KeyA, false, NONE, 5);
         // Some programs press keys with a time of their own.
@@ -997,9 +1069,10 @@ mod tests {
     #[test]
     fn a_click_finds_its_place_between_keys_that_came_early() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         let click = |at| keys.0.lock().click(Some(at));
-        let after = || keys.take().iter().map(|key| key.after).collect::<Vec<_>>();
+        let after =
+            || keys.take_for(ViewportId::ROOT).iter().map(|key| key.after).collect::<Vec<_>>();
         early(&keys, KeyCode::ControlLeft, true, NONE, 10);
         early(&keys, KeyCode::ControlLeft, false, NONE, 40);
         click(20);
@@ -1016,13 +1089,14 @@ mod tests {
     #[test]
     fn keys_know_how_many_clicks_came_before_them() {
         let keys = RawKeys::default();
-        keys.claim(Claim::InWindow);
+        keys.claim_for(ViewportId::ROOT, Claim::InWindow);
         for step in 0..2 {
             keys.key(KeyCode::ControlLeft, true, false);
             keys.click();
             keys.click();
             keys.key(KeyCode::ControlLeft, false, false);
-            let after: Vec<_> = keys.take().iter().map(|key| key.after).collect();
+            let after: Vec<_> =
+                keys.take_for(ViewportId::ROOT).iter().map(|key| key.after).collect();
             assert_eq!(after, [0, 2], "{step}");
         }
     }

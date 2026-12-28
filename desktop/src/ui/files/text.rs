@@ -9,6 +9,7 @@ use super::dialogs::Wish;
 use crate::files::{Contents, Preview, RemotePath, Ticket, Work};
 use crate::ui::keys::{self, Command, Place};
 use crate::ui::widgets;
+use crate::workspace::TabId;
 
 /// How wide it is on a large window.
 const WIDE: f32 = 1000.0;
@@ -170,10 +171,14 @@ impl TextForm {
         self.file.name().map_or_else(String::new, |name| name.to_string())
     }
 
-    pub fn show(&mut self, ctx: &Context) -> Wish {
+    pub fn take_keyboard(&mut self) {
+        self.wants_keyboard = true;
+    }
+
+    pub fn show(&mut self, ctx: &Context, tab: TabId) -> Wish {
         match self.question {
             Some(question) => self.ask(ctx, question),
-            None => self.edit(ctx),
+            None => self.edit(ctx, tab),
         }
     }
 
@@ -219,7 +224,7 @@ impl TextForm {
         }
     }
 
-    fn edit(&mut self, ctx: &Context) -> Wish {
+    fn edit(&mut self, ctx: &Context, tab: TabId) -> Wish {
         let screen = ctx.content_rect().size();
         let (is_editable, is_sent) = (self.read_only.is_none(), self.sent.is_some());
         let can_save = self.is_changed && !is_sent;
@@ -252,7 +257,8 @@ impl TextForm {
             if let Some(problem) = &self.problem {
                 widgets::error(ui, problem.as_str());
             }
-            self.field(ui, height);
+            // Undo belongs to this text even when another window has one too.
+            ui.push_id(tab, |ui| self.field(ui, height));
         });
         if save && self.is_from_elsewhere {
             self.question = Some(Question::SaveHere);

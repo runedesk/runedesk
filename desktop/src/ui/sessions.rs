@@ -715,7 +715,7 @@ impl Sessions {
                 scene.actions.push(Action::Connect(id.clone()));
             }
             if scene.opens_in_viewer(fields) && menu.item(widgets::open_viewer()).clicked() {
-                scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port));
+                scene.actions.push(Action::OpenViewer(fields.host.clone(), fields.port, None));
             }
             let details =
                 MenuItem::new("Details").shortcut(keys::shortcut(Command::Details).unwrap());

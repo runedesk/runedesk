@@ -2,6 +2,7 @@
 //! happens to its neighbours when it opens, splits or closes.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use crate::model::{Session, SessionId, TrustedKey};
@@ -9,6 +10,14 @@ use crate::model::{Session, SessionId, TrustedKey};
 /// One pane. Keeps its identity while people move around the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(u64);
+
+/// A detached window outlives either half of a split.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Window {
+    #[default]
+    Main,
+    Detached(u64),
+}
 
 /// One connection attempt. A retry gets a new one, so late events from the
 /// previous attempt no longer match anything.
@@ -110,6 +119,7 @@ impl TabState {
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub id: TabId,
+    pub window: Window,
     /// The profile as it was when this tab connected. Later edits do not apply.
     pub session: Session,
     /// The jump hosts that led there, the first one first. They were like this then, too.
@@ -162,7 +172,8 @@ pub enum Opened {
 #[derive(Default)]
 pub struct Workspace {
     tabs: Vec<Tab>,
-    /// The pane with focus. `None` while the Sessions list is in front.
+    hidden: HashSet<Window>,
+    /// The pane in front in the main window. `None` while the Sessions list is in front.
     focused: Option<TabId>,
     next_id: u64,
 }
@@ -191,7 +202,74 @@ impl Workspace {
 
     /// Tabs that get their own place in the strip, in order.
     pub fn strip(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(|tab| tab.beside.is_none())
+        self.tabs.iter().filter(|tab| tab.beside.is_none() && tab.window == Window::Main)
+    }
+
+    /// One entry per window, in the order in which they would return.
+    pub fn detached(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(|tab| tab.beside.is_none() && tab.window != Window::Main)
+    }
+
+    pub fn front(&self, window: Window) -> Option<&Tab> {
+        if window == Window::Main {
+            return self.focused();
+        }
+        self.tabs.iter().filter(|tab| tab.window == window).max_by_key(|tab| tab.front)
+    }
+
+    /// Both halves move. Their place in the list and their connections stay the same.
+    pub fn detach(&mut self, id: TabId) -> Option<Window> {
+        let entry = self.strip_entry(id)?;
+        if self.tab(entry)?.window != Window::Main {
+            return None;
+        }
+        let next = self.neighbour(entry);
+        let was_in_front = self.in_front(id);
+        let window = Window::Detached(self.issue_id());
+        let front = self.recent_half(entry);
+        for tab in &mut self.tabs {
+            if tab.id == entry || tab.beside == Some(entry) {
+                tab.window = window;
+            }
+        }
+        self.focus(front);
+        if was_in_front {
+            self.show_neighbour(next);
+        }
+        Some(window)
+    }
+
+    pub fn bring_back(&mut self, window: Window) {
+        if window == Window::Main {
+            return;
+        }
+        let Some(front) = self.front(window).map(|tab| tab.id) else { return };
+        for tab in &mut self.tabs {
+            if tab.window == window {
+                tab.window = Window::Main;
+            }
+        }
+        self.hidden.remove(&window);
+        self.focus(front);
+    }
+
+    fn neighbour(&self, entry: TabId) -> Option<TabId> {
+        let mut strip = self.strip().peekable();
+        let mut previous = None;
+        while let Some(tab) = strip.next() {
+            if tab.id == entry {
+                return strip.peek().map(|next| next.id).or(previous);
+            }
+            previous = Some(tab.id);
+        }
+        None
+    }
+
+    fn show_neighbour(&mut self, entry: Option<TabId>) {
+        self.focused = None;
+        if let Some(entry) = entry {
+            self.focus(self.recent_half(entry));
+        }
     }
 
     /// The half of a strip entry that was in front last.
@@ -210,8 +288,28 @@ impl Workspace {
     }
 
     pub fn is_visible(&self, id: TabId) -> bool {
-        let front = self.focused.and_then(|focused| self.strip_entry(focused));
-        front.is_some() && self.strip_entry(id) == front
+        self.tab(id).is_some_and(|tab| !self.hidden.contains(&tab.window) && self.in_front(id))
+    }
+
+    fn in_front(&self, id: TabId) -> bool {
+        self.tab(id).is_some_and(|tab| {
+            tab.window != Window::Main
+                || self.strip_entry(id)
+                    == self.focused.and_then(|focused| self.strip_entry(focused))
+        })
+    }
+
+    /// A covered window still has a tab in front, but nobody sees its output.
+    /// Returns whether that changed.
+    pub fn set_visible(&mut self, window: Window, visible: bool) -> bool {
+        if !visible {
+            return self.hidden.insert(window);
+        }
+        let changed = self.hidden.remove(&window);
+        if changed && let Some(tab) = self.front(window) {
+            self.focus(tab.id);
+        }
+        changed
     }
 
     /// The tab of a session that is the most alive, if it has any.
@@ -293,8 +391,10 @@ impl Workspace {
         // Half of a split takes the place of the other one when that closes.
         let left = beside.and_then(|left| self.tab(left));
         let number = left.map_or_else(|| self.free_number(&session.id), |left| left.number);
+        let window = left.map_or(Window::Main, |left| left.window);
         self.tabs.push(Tab {
             id,
+            window,
             session,
             jump_hosts: Vec::new(),
             connection,
@@ -318,7 +418,7 @@ impl Workspace {
 
     fn free_number(&self, session: &SessionId) -> u32 {
         let is_taken =
-            |number| self.strip().any(|tab| tab.session.id == *session && tab.number == number);
+            |number| self.tabs.iter().any(|tab| tab.session.id == *session && tab.number == number);
         (1..).find(|number| !is_taken(*number)).unwrap_or(1)
     }
 
@@ -332,17 +432,18 @@ impl Workspace {
     }
 
     pub fn focus(&mut self, id: TabId) {
-        if self.tab(id).is_none() {
-            return;
+        let Some(tab) = self.tab(id) else { return };
+        let visible = !self.hidden.contains(&tab.window);
+        if tab.window == Window::Main {
+            self.focused = Some(id);
         }
-        self.focused = Some(id);
         let entry = self.strip_entry(id);
         let now = self.issue_id();
         for tab in &mut self.tabs {
             if tab.id == id {
                 tab.front = now;
             }
-            if Some(tab.beside.unwrap_or(tab.id)) == entry {
+            if visible && Some(tab.beside.unwrap_or(tab.id)) == entry {
                 tab.unread = 0;
             }
         }
@@ -352,8 +453,8 @@ impl Workspace {
     /// and closing the last tab returns to the Sessions list.
     pub fn close(&mut self, id: TabId) -> Option<ConnectionId> {
         let index = self.tabs.iter().position(|tab| tab.id == id)?;
-        let was_visible = self.is_visible(id);
-        let strip: Vec<TabId> = self.strip().map(|tab| tab.id).collect();
+        let in_front = self.in_front(id);
+        let neighbour = self.neighbour(id);
         let closed = self.tabs.remove(index);
 
         let survivor = closed.beside.or_else(|| {
@@ -365,15 +466,12 @@ impl Workspace {
             self.tabs.insert(index, right);
             Some(right_id)
         });
-        if was_visible {
-            let neighbour = || {
-                let place = strip.iter().position(|entry| *entry == id)?;
-                strip.get(place + 1).or_else(|| strip.get(place.checked_sub(1)?)).copied()
-            };
-            self.focused = None;
-            if let Some(next) = survivor.or_else(neighbour) {
-                self.focus(next);
+        if closed.window != Window::Main {
+            if survivor.is_none() {
+                self.hidden.remove(&closed.window);
             }
+        } else if in_front {
+            self.show_neighbour(survivor.or(neighbour));
         }
         Some(closed.connection)
     }
@@ -703,6 +801,72 @@ mod tests {
         assert_eq!(workspace.tab(first).unwrap().unread, 2);
         workspace.focus(first);
         assert_eq!(workspace.tab(first).unwrap().unread, 0);
+    }
+
+    #[test]
+    fn a_split_goes_and_comes_back_in_one_piece() {
+        let mut workspace = Workspace::default();
+        let (before, _) = open(&mut workspace, "before");
+        let (left, first) = open(&mut workspace, "a");
+        let (right, second) = workspace.split(left).unwrap();
+        let (after, _) = open(&mut workspace, "after");
+        workspace.focus(right);
+        let window = workspace.detach(left).unwrap();
+        assert_eq!(focused(&workspace), Some(after));
+        assert_eq!(workspace.front(window).unwrap().id, right);
+        assert!(workspace.is_visible(left) && workspace.is_visible(right));
+        assert_eq!(workspace.detach(right), None);
+        assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(left));
+        assert_eq!(workspace.front(window).unwrap().id, left);
+        assert_eq!(focused(&workspace), Some(after));
+        workspace.bring_back(window);
+        assert_eq!(workspace.strip().map(|tab| tab.id).collect::<Vec<_>>(), [before, left, after]);
+        assert_eq!(focused(&workspace), Some(left));
+        assert_eq!(workspace.right_half(left).unwrap().id, right);
+        assert_eq!((workspace.owner(first), workspace.owner(second)), (Some(left), Some(right)));
+    }
+
+    #[test]
+    fn the_last_half_closes_its_window_and_leaves_the_others_alone() {
+        for close_left in [false, true] {
+            let mut workspace = Workspace::default();
+            let (left, _) = open(&mut workspace, "a");
+            let (other, _) = open(&mut workspace, "b");
+            let window = workspace.detach(left).unwrap();
+            let (right, _) = workspace.split(left).unwrap();
+            workspace.rename(right, "logs".into());
+            assert_eq!(focused(&workspace), Some(other));
+            let second = workspace.detach(other).unwrap();
+            assert_eq!(focused(&workspace), None);
+            assert_ne!(window, second);
+            let (closed, kept) = if close_left { (left, right) } else { (right, left) };
+            workspace.close(closed);
+            assert_eq!(workspace.front(window).unwrap().id, kept);
+            assert_eq!(workspace.front(window).unwrap().title(), "logs");
+            let copy = workspace.duplicate(kept).unwrap();
+            assert_eq!(workspace.tab(copy).unwrap().title(), "a (2)");
+            workspace.close(kept);
+            assert!(workspace.front(window).is_none());
+            assert_eq!(workspace.detached().count(), 1);
+            assert_eq!(focused(&workspace), Some(copy));
+        }
+    }
+
+    #[test]
+    fn only_a_window_in_sight_reads_its_output() {
+        let mut workspace = Workspace::default();
+        let (tab, connection) = open(&mut workspace, "a");
+        workspace.show_sessions();
+        workspace.note_output(connection);
+        let window = workspace.detach(tab).unwrap();
+        workspace.note_output(connection);
+        assert_eq!(workspace.tab(tab).unwrap().unread, 0);
+        workspace.set_visible(window, false);
+        workspace.note_output(connection);
+        assert_eq!(workspace.tab(tab).unwrap().unread, 1);
+        workspace.set_visible(window, true);
+        assert_eq!(workspace.tab(tab).unwrap().unread, 0);
+        assert_eq!(focused(&workspace), None);
     }
 
     #[test]

@@ -930,6 +930,36 @@ fn a_text_is_not_thrown_away_without_a_question() {
 }
 
 #[test]
+fn closing_the_main_window_asks_in_the_window_with_the_text() {
+    let (mut desktop, remote) = nas(Options::default());
+    let mut child = desktop.detach("nas");
+    child.step();
+    child.step();
+    for _ in 0..3 {
+        child.press(Modifiers::NONE, Key::ArrowDown);
+    }
+    child.press(egui::Modifiers::NONE, Key::Enter);
+    let (ticket, work) = remote.order(&desktop);
+    assert_eq!(work, Work::Open(path(NOTES)));
+    let preview = Preview { file: path(NOTES), contents: Contents(b"one".to_vec()), is_cut: false };
+    remote.answer(&mut desktop, ticket, Answer::Read(preview));
+    for _ in 0..4 {
+        child.step();
+    }
+    child.send(Event::Text("zero ".into()));
+    assert!(!desktop.close_window());
+    child.step();
+    child.step();
+    assert!(child.paints("Discard your changes?"));
+    assert!(!desktop.shows("Discard your changes?"));
+    child.close();
+    desktop.window.input_mut().focused = true;
+    desktop.window.run_ok();
+    desktop.click("Keep editing");
+    assert_eq!(notes(&desktop), "zero one");
+}
+
+#[test]
 fn closing_the_window_does_not_throw_a_text_away() {
     let (mut desktop, remote) = build(Options::default());
     open_notes(&mut desktop, &remote, b"one\n", false);

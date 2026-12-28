@@ -288,6 +288,63 @@ fn text_that_is_gone_here_is_gone_there_too() {
 }
 
 #[test]
+fn escape_during_a_drag_is_for_the_tab_and_never_for_the_desktop() {
+    let mut desktop = Desktop::new(Options::default());
+    let connect = open(&mut desktop);
+    let from = desktop.place("lab, Open").center();
+    let to = from + vec2(0.0, 160.0);
+    desktop.window.drag_at(from);
+    desktop.window.run_ok();
+    desktop.window.hover_at(to);
+    desktop.window.run_ok();
+    assert!(!tap(&mut desktop, &[KeyCode::Escape]));
+    desktop.strike(Modifiers::NONE, Key::Escape);
+    desktop.window.drop_at(to);
+    desktop.window.run_ok();
+    assert!(desktop.shows("Remote desktop, lab"));
+    assert!(tap(&mut desktop, &[KeyCode::KeyA]));
+    assert!(!heard(&desktop, &connect).contains(&"01 down".to_owned()));
+}
+
+#[test]
+fn a_desktop_in_another_window_has_its_own_scale_keys_and_clipboard() {
+    let mut desktop = Desktop::new(Options::default());
+    let connect = open(&mut desktop);
+    heard(&desktop, &connect);
+    let mut child = desktop.detach("lab");
+    child.input.viewports.get_mut(&child.id).unwrap().native_pixels_per_point = Some(1.5);
+    child.step();
+    assert_eq!(wanted(&connect).scale, 150);
+    assert!(
+        child.output.viewport_output[&child.id]
+            .commands
+            .contains(&egui::ViewportCommand::RequestPaste)
+    );
+    child.step();
+    child.send(Event::Paste("there".to_owned()));
+    assert!(heard(&desktop, &connect).contains(&"copied there".to_owned()));
+    arrives(&desktop, &connect, text_clip("from there"));
+    assert!(desktop.copied().is_none());
+    child.step();
+    assert!(
+        child
+            .output
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText("from there".to_owned()))
+    );
+    assert!(desktop.raw_keys.key(KeyCode::KeyA, true, false));
+    desktop.runs_hidden(Duration::ZERO);
+    assert!(heard(&desktop, &connect).is_empty());
+    child.step();
+    assert_eq!(heard(&desktop, &connect), ["1E down"]);
+    child.close();
+    assert_eq!(heard(&desktop, &connect), ["release"]);
+    assert!(!desktop.raw_keys.key(KeyCode::KeyB, true, false));
+    assert!(desktop.ended().is_empty());
+}
+
+#[test]
 fn a_hidden_window_has_left_the_desktop() {
     let mut desktop = Desktop::new(Options::default());
     let connect = open(&mut desktop);

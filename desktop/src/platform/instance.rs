@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Context, UserAttentionType, ViewportCommand, ViewportId};
+use egui::{Context, ViewportId};
 use fastframe_instance::{Claim, Guard, Slot};
 use parking_lot::Mutex;
 
@@ -40,14 +40,7 @@ impl Front {
         match &*self.0.lock() {
             State::Opening => true,
             State::Open(ctx) => {
-                // On Wayland a window cannot take the front by itself. There the system
-                // only marks it. Everywhere else the last command undoes the mark.
-                let attention = ViewportCommand::RequestUserAttention(UserAttentionType::Critical);
-                for command in
-                    [ViewportCommand::Minimized(false), attention, ViewportCommand::Focus]
-                {
-                    ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
-                }
+                super::window::raise(ctx, ViewportId::ROOT);
                 true
             }
             State::Closed => false,
@@ -100,6 +93,8 @@ pub fn mark_running() {}
 
 #[cfg(test)]
 mod tests {
+    use egui::ViewportCommand;
+
     use super::*;
 
     fn place() -> (tempfile::TempDir, AppPaths) {

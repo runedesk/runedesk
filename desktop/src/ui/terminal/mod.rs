@@ -245,7 +245,7 @@ impl View {
                 Command::Copy => {
                     scene.actions.extend(terminal.lock().selected_text().map(Action::Copy));
                 }
-                Command::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+                Command::Paste => scene.actions.push(Action::ReadClipboard(tab.connection)),
                 Command::PageUp => terminal.lock().scroll_page(true),
                 Command::PageDown => terminal.lock().scroll_page(false),
                 _ => {}
@@ -381,7 +381,7 @@ impl View {
                 terminal.clear_selection();
                 scene.actions.push(Action::Copy(text));
             } else {
-                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                scene.actions.push(Action::ReadClipboard(tab.connection));
             }
         }
     }

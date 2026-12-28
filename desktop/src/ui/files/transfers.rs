@@ -2,14 +2,14 @@
 
 use std::path::Path;
 
-use egui::{Align, Context, Label, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::{Align, Label, Layout, RichText, ScrollArea, Ui, vec2};
 use fastframe_ui::{Button, Progress, tokens};
 
 use super::Remote;
 use crate::files::{Answer, FileName, Order, RemotePath, Ticket, Transfer, Work, size};
 use crate::runtime::Input;
 use crate::ui::icons::Icon;
-use crate::ui::{Action, Scene, inform, widgets};
+use crate::ui::{Action, Scene, widgets};
 use crate::workspace::Tab;
 
 const ROW: f32 = 40.0;
@@ -26,6 +26,7 @@ pub struct Transfers(Vec<Running>);
 pub struct News {
     /// The folder on the server that is not what it was.
     pub changed: Option<RemotePath>,
+    pub done: Option<String>,
     pub failure: Option<String>,
     /// What someone has to decide in the row of the transfer.
     pub question: Option<String>,
@@ -86,7 +87,7 @@ impl Transfers {
     }
 
     /// Takes in an answer.
-    pub fn receive(&mut self, ctx: &Context, ticket: Ticket, answer: Answer) -> News {
+    pub fn receive(&mut self, ticket: Ticket, answer: Answer) -> News {
         let Some(place) = self.0.iter().position(|running| running.ticket == ticket) else {
             return News::default();
         };
@@ -113,10 +114,7 @@ impl Transfers {
             Transfer::Download { .. } => (format!("Downloaded {name}."), None),
         };
         match answer {
-            Answer::Done => {
-                inform(ctx, done);
-                News { changed: folder, ..News::default() }
-            }
+            Answer::Done => News { changed: folder, done: Some(done), ..News::default() },
             // It may have left something behind, or half of what was there.
             Answer::Failed(reason) => {
                 News { changed: folder, failure: Some(reason), ..News::default() }

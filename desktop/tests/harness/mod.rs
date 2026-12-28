@@ -198,6 +198,7 @@ impl Desktop {
             builder = builder.wgpu();
         }
         let mut window = builder.build_eframe(move |context| {
+            context.egui_ctx.set_embed_viewports(false);
             let services = parts.services(context.egui_ctx.clone());
             hand_over.send(services.mailbox.clone()).unwrap();
             App::new(&context.egui_ctx, services)
@@ -529,14 +530,7 @@ impl Desktop {
 
     /// Whether this is painted somewhere, also where no control says it.
     pub fn paints(&self, text: &str) -> bool {
-        fn holds(shape: &egui::Shape, text: &str) -> bool {
-            match shape {
-                egui::Shape::Text(shape) => shape.galley.text().contains(text),
-                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, text)),
-                _ => false,
-            }
-        }
-        self.window.output().shapes.iter().any(|clipped| holds(&clipped.shape, text))
+        paints(self.window.output(), text)
     }
 
     /// Clicks the control with this name and draws until the app closes its window.
@@ -706,6 +700,39 @@ impl Desktop {
     pub fn ended(&self) -> Vec<ConnectionId> {
         let inboxes = self.inboxes.lock().unwrap();
         inboxes.iter().filter(|(_, inbox)| inbox.is_closed()).map(|(id, _)| *id).collect()
+    }
+
+    pub fn detach(&mut self, name: &str) -> Child {
+        self.window
+            .query_all_by_role(egui::Role::Tab)
+            .find(|tab| tab.accesskit_node().label().unwrap().starts_with(&format!("{name}, ")))
+            .unwrap()
+            .click_secondary();
+        self.window.run_ok();
+        self.click("Detach");
+        self.child(name)
+    }
+
+    /// egui_kittest drives only the main window. Run a deferred callback as eframe
+    /// would, with input and a scale of its own.
+    pub fn child(&mut self, name: &str) -> Child {
+        let title = format!("{name} · RuneDesk");
+        let (&id, output) = self
+            .window
+            .output()
+            .viewport_output
+            .iter()
+            .find(|(_, output)| output.builder.title.as_ref() == Some(&title))
+            .unwrap();
+        let draw = output.viewport_ui_cb.clone().unwrap();
+        let mut input = egui::RawInput {
+            viewport_id: id,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(960.0, 640.0))),
+            ..Default::default()
+        };
+        input.viewports.entry(id).or_default().parent = Some(egui::ViewportId::ROOT);
+        self.window.input_mut().focused = false;
+        Child { id, ctx: self.window.ctx.clone(), draw, input, output: Default::default() }
     }
 
     /// Another window is in front for a moment.
@@ -1069,4 +1096,76 @@ impl SecretStore for Slow {
         self.1.pass();
         self.0.delete(reference)
     }
+}
+
+pub struct Child {
+    pub id: egui::ViewportId,
+    ctx: egui::Context,
+    draw: Arc<egui::DeferredViewportUiCallback>,
+    pub input: egui::RawInput,
+    pub output: egui::FullOutput,
+}
+
+impl Child {
+    pub fn step(&mut self) {
+        self.output = self.ctx.run_ui(self.input.take(), |ui| (self.draw)(ui));
+        self.output.textures_delta.clear();
+    }
+
+    pub fn send(&mut self, event: egui::Event) {
+        self.input.events.push(event);
+        self.step();
+    }
+
+    pub fn press(&mut self, modifiers: Modifiers, key: Key) {
+        self.send(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+
+    pub fn click(&mut self, label: &str) {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        let pos = self.output.shapes.iter().find_map(|shape| find(&shape.shape, label)).unwrap();
+        self.send(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            self.send(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.input.viewports.get_mut(&self.id).unwrap().events.push(egui::ViewportEvent::Close);
+        self.step();
+    }
+
+    pub fn paints(&self, text: &str) -> bool {
+        paints(&self.output, text)
+    }
+}
+
+fn paints(output: &egui::FullOutput, text: &str) -> bool {
+    fn holds(shape: &egui::Shape, text: &str) -> bool {
+        match shape {
+            egui::Shape::Text(shape) => shape.galley.text().contains(text),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, text)),
+            _ => false,
+        }
+    }
+    output.shapes.iter().any(|clipped| holds(&clipped.shape, text))
 }

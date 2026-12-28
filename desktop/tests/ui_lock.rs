@@ -178,6 +178,35 @@ fn a_key_that_is_still_down_does_not_open_it_again() {
 }
 
 #[test]
+fn work_in_another_window_keeps_every_window_open_until_they_lock_together() {
+    let mut desktop = Desktop::unlocked(shared());
+    let connect = desktop.open("web-a");
+    let mut child = desktop.detach("web-a");
+    child.step();
+    desktop.skip(QUARTER - Duration::from_secs(1));
+    child.send(egui::Event::Text("here".into()));
+    assert_eq!(desktop.typed(&connect), "here");
+    desktop.skip(Duration::from_secs(2));
+    assert!(!desktop.shows(LOCKED));
+    desktop.runs_hidden(QUARTER);
+    child.send(egui::Event::Text("lost".into()));
+    assert!(child.paints(LOCKED));
+    assert!(!child.paints("Back to main window"));
+    assert_eq!(desktop.typed(&connect), "");
+    desktop.window.input_mut().focused = true;
+    desktop.window.run_ok();
+    assert!(desktop.shows(LOCKED));
+    let builder = &desktop.window.output().viewport_output[&child.id].builder;
+    assert_eq!(builder.title.as_deref(), Some("RuneDesk"));
+    desktop.click("Unlock");
+    desktop.wait_gone(LOCKED);
+    child.step();
+    child.send(egui::Event::Text("back".into()));
+    assert_eq!(desktop.typed(&connect), "back");
+    assert_eq!(desktop.connects().len(), 1);
+}
+
+#[test]
 fn it_locks_when_nobody_was_here_for_long() {
     let mut desktop = Desktop::unlocked(shared());
     let connect = desktop.open("web-a");

@@ -6,6 +6,7 @@ use fastframe_ui::{AlertDialog, AlertDialogAction, Button, Dialog as Window, Inp
 use super::text::TextForm;
 use crate::files::{FileName, Kind, RemotePath, Ticket, Work};
 use crate::ui::widgets::{self, field};
+use crate::workspace::TabId;
 
 pub enum Dialog {
     Name(NameForm),
@@ -77,11 +78,19 @@ impl Dialog {
         }
     }
 
-    pub fn show(&mut self, ctx: &Context) -> Wish {
+    pub fn moved(&mut self) {
         match self {
-            Self::Name(form) => form.show(ctx),
+            Self::Text(text) => text.take_keyboard(),
+            Self::Name(form) => form.field = None,
+            Self::Delete { .. } => {}
+        }
+    }
+
+    pub fn show(&mut self, ctx: &Context, tab: TabId) -> Wish {
+        match self {
+            Self::Name(form) => form.show(ctx, tab),
             Self::Delete { path, kind } => confirm_delete(ctx, path, *kind),
-            Self::Text(text) => text.show(ctx),
+            Self::Text(text) => text.show(ctx, tab),
         }
     }
 }
@@ -100,7 +109,7 @@ impl NameForm {
         (self.waiting, self.field) = (None, None);
     }
 
-    fn show(&mut self, ctx: &Context) -> Wish {
+    fn show(&mut self, ctx: &Context, tab: TabId) -> Wish {
         let (title, save) = match self.of.as_ref().and_then(RemotePath::name) {
             Some(name) => (format!("Rename {name}"), "Rename"),
             None => (format!("New folder in {}", self.folder), "Create folder"),
@@ -131,6 +140,7 @@ impl NameForm {
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
             let name = field(ui, "Name", self.problem.as_deref(), |ui| {
                 Input::new(&mut self.text)
+                    .id(Id::unique("file-name").with(tab))
                     .accessibility_label("Name")
                     .select_all(self.field.is_none() && self.problem.is_none())
                     .show(ui)

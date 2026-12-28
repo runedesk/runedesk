@@ -14,13 +14,12 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - Deleting a folder keeps its sessions. They stay in the list without a folder. RuneDesk asks first, except for an empty one.
 - A search, a filter or **Recently used** shows one list of sessions without folders, and then nothing can be dragged.
 - **The + behind the last tab** opens the same search as Ctrl+K from any screen. A terminal on this computer is its first line, so + and Enter open one.
-- **The right mouse button on a tab** offers Rename, Duplicate and Close. A double click renames too. The name is of that one tab, is not saved, and goes when the tab closes. A copy opens right behind its tab, with a connection of its own and a number in its name. The search has Duplicate too.
+- **The right mouse button on a tab** offers Rename, Duplicate, Detach and Close. A phone has no Detach. A double click renames too. The name is of that one tab, is not saved, and goes when the tab closes. A copy opens right behind its tab, with a connection of its own and a number in its name. The search has Duplicate too.
 - Messages wait while a menu is open, because they would cover it.
 - Only a connection that opened counts as used. A failed one does not move anything.
 - Deleting a session leaves its open tab alone. The question before it says so.
 - Not there any more: Duplicate for a saved session, opening the last tabs at launch, and the Live strip. The first two did nothing in RuneDesk 0.1, and the tabs do the job of the third.
-- Closing the window ends every session without a question, as in RuneDesk 0.1. Only a restart for an update asks first.
-- Input on a remote desktop counts as activity, so RuneDesk does not lock while someone works there.
+- Closing the main window ends every session. RuneDesk asks first about open texts with changes that can still be saved. A restart for an update also asks about the sessions.
 - **The terminal can have any installed font whose letters all have one width.** The list holds what is on this computer. Geist Mono comes with RuneDesk and is the default. The rest of the window always uses Geist.
 - A font from an old profile stays the choice even if it is not on this computer. The settings then say that Geist Mono takes its place. `monospace` was the default in RuneDesk 0.1 and becomes Geist Mono.
 - The symbols that prompts use come from `Symbols Nerd Font`, if that is installed. RuneDesk brings none.
@@ -31,6 +30,18 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - Two quick changes to the settings or to a star are both kept. Each one says only what it changes.
 - About says in which folder RuneDesk keeps everything.
 - Screen readers hear the small explanations under a switch too.
+
+## Sessions in their own windows
+
+- **Drag a tab out of the strip and let go**, choose **Detach** in its menu, or search for **Detach this tab** with Ctrl+K. This works on Windows, Linux and macOS. Several windows can stay open, also while the main one is minimized.
+- While you drag, the name follows the pointer. Outside the strip it says what letting go will do. Escape cancels the drag.
+- The new window opens where you let go, even on another screen. On Wayland the system chooses the place. It also chooses when you use the menu or the search.
+- The whole tab moves, with both halves of a split, its files and its connections. It leaves the strip. The next tab comes forward, or the previous one if there is no next one. Moving a tab that was in the background leaves the one in front alone.
+- **Back to main window** puts it back in its old place and brings it forward. Closing its window does the same. To end the session, choose **Close** in the session menu. Closing one half leaves the other in that window.
+- There is no strip in a separate window. Ctrl+Tab goes between the halves of a split. Ctrl+K and **Edit session** lead to the main window. A remote desktop that has the keyboard still gets its keys.
+- Opening a session that already has its own window brings that window forward. On Wayland the system may only mark it.
+- Questions about a session stay with it. Even when the main window closes, a question about an open text appears where that text is.
+- RuneDesk remembers no windows the next time it starts.
 
 ## Files
 
@@ -244,7 +255,8 @@ There is one lock for everything, and no separate vault with a lock of its own.
 - **Lock RuneDesk** in the settings is off until someone turns it on. That needs someone to be verified, and so does turning it off.
 - While it is on, RuneDesk asks as soon as it opens. Before someone is verified it shows no session and gives out no secret. A question that is canceled stays canceled until someone presses Unlock.
 - It also locks with the Lock button, from the search, and after 5 to 60 minutes without input. "Only when RuneDesk opens" turns the last one off.
-- A lock hides everything, and open connections go on. A connection that needs a saved secret waits until someone unlocks RuneDesk.
+- Input in any window counts as activity, including keys sent to a remote desktop.
+- A lock hides every session in every window. Only the main window asks who is there. Open connections go on. A connection that needs a saved secret waits until someone unlocks RuneDesk.
 - Windows Hello, polkit, a passkey or a security key can unlock it. If none of them could, RuneDesk does not lock and cannot be told to.
 - It is a gate and not encryption. Whoever can read the files of the account can read the library, but not the secrets, which DPAPI or the Secret Service protects.
 - **Saved logins that several sessions share** are in the settings, under Shared logins. The form of a session can add and change them too. There is no search for them any more, and what searches for sessions does not find them.
@@ -296,6 +308,7 @@ The same program runs on Android 11 or newer and on iPhones and iPads with iOS 1
 
 The tests use the real interface without a window, real servers on the same computer, and invented data. These need people or devices that the tests do not have:
 
+- Separate windows on Windows, X11, Wayland and macOS, especially on two screens with different scales. The tests run the code that draws each window. They have no window manager.
 - **On Windows:** Windows Hello, a real passkey and a real security key, the sound of a remote desktop, and moving the window to a monitor with another scale.
 - **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
 - **On a Mac:** everything beyond opening the window.

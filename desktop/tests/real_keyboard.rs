@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::UserEvent;
+use egui::ViewportId;
 use parking_lot::Mutex;
 use runedesk::platform::keyboard::{Claim, RawKeys, WithRawKeys};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -164,14 +165,18 @@ impl Desktop {
     }
 
     fn claim(&self, claim: Claim) {
-        self.keys.claim(claim);
+        self.keys.claim_for(ViewportId::ROOT, claim);
         self.settle();
     }
 
     /// What arrived since the last time.
     fn heard(&self) -> Vec<(u16, bool)> {
         self.settle();
-        self.keys.take().into_iter().map(|key| (key.scancode, key.pressed)).collect()
+        self.keys
+            .take_for(ViewportId::ROOT)
+            .into_iter()
+            .map(|key| (key.scancode, key.pressed))
+            .collect()
     }
 
     fn gets(&self, keys: &[(u16, bool)], gap: Duration, what: &str) {
@@ -213,7 +218,7 @@ impl Desktop {
         assert!(!self.shared.reached.lock().contains(&"close".to_owned()));
         play(&[(ALT, false)], Duration::ZERO);
         self.settle();
-        self.keys.take();
+        self.keys.take_for(ViewportId::ROOT);
         self.shared.reached.lock().clear();
         play(&chord(&[A]), Duration::ZERO);
         assert_eq!(self.heard(), []);
@@ -239,14 +244,19 @@ impl Desktop {
         // SAFETY: it only moves the pointer.
         unsafe { SetCursorPos(x, y) }.unwrap();
         self.settle();
-        self.keys.take();
+        self.keys.take_for(ViewportId::ROOT);
         for step in [key(CTRL, true), mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)] {
             send(&[step]);
             std::thread::sleep(Duration::from_millis(20));
         }
         send(&[key(CTRL, false)]);
         self.settle();
-        let heard: Vec<_> = self.keys.take().iter().map(|key| (key.scancode, key.after)).collect();
+        let heard: Vec<_> = self
+            .keys
+            .take_for(ViewportId::ROOT)
+            .iter()
+            .map(|key| (key.scancode, key.after))
+            .collect();
         assert_eq!(heard, [(CTRL, 0), (CTRL, 2)], "Ctrl and a click, busy for {busy} ms");
     }
 }

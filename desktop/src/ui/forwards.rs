@@ -1,13 +1,15 @@
 //! Port forwards of one connection: which ones are saved, and which ones run.
 
+use std::collections::VecDeque;
+
 use egui::{Context, FontId, Id, Label, RichText, ScrollArea, Ui};
 use fastframe_ui::{
-    AlertDialog, AlertDialogAction, Button, Dialog as Window, Empty, Input, Menu, MenuItem,
-    Notification, Notifications, tokens,
+    AlertDialog, AlertDialogAction, Button, Dialog as Window, Empty, Input, Menu, MenuItem, tokens,
 };
 
 use super::drawer::{bar, left};
 use super::icons::Icon;
+use super::pane::Message as Notice;
 use super::widgets::{self, count, field};
 use super::{Action, Scene};
 use crate::forward::{Order, State};
@@ -98,7 +100,7 @@ impl Forwards {
 
     /// Drops what belongs to a connection that is over. Call it in every pass,
     /// also while this is out of sight.
-    pub fn keep_up(&mut self, ctx: &Context, tab: &Tab) {
+    pub fn keep_up(&mut self, tab: &Tab, messages: &mut VecDeque<Notice>) {
         let is_over = tab.state != TabState::Open || self.connection != Some(tab.connection);
         if !is_over || self.connection.take().is_none() {
             return;
@@ -109,7 +111,7 @@ impl Forwards {
             let name = &tab.session.fields.name;
             let message =
                 format!("{name} is no longer connected, so {} stopped.", count(cut_off, "forward"));
-            Notifications::push(ctx, Notification::warning(message).autohide(false));
+            messages.push_back(Notice::Warning(message));
         }
     }
 

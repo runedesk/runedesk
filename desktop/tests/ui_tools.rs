@@ -685,6 +685,25 @@ fn a_bar_below_the_terminal_says_how_busy_the_server_is() {
 }
 
 #[test]
+fn each_window_stops_only_its_own_statistics() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    let mut child = desktop.detach("build");
+    child.step();
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+    desktop.runs_hidden(Duration::ZERO);
+    assert!(shell.asked(&desktop).metrics.is_empty());
+
+    // eframe does not call the child while it is covered.
+    let windows = &mut desktop.window.input_mut().viewports;
+    windows.entry(child.id).or_default().occluded = Some(true);
+    desktop.window.run_ok();
+    assert_eq!(shell.asked(&desktop).metrics, [false]);
+    child.step();
+    assert_eq!(shell.asked(&desktop).metrics, [true]);
+}
+
+#[test]
 fn statistics_are_collected_only_while_someone_looks() {
     let mut desktop = Desktop::new(Options::default());
     let shell = Shell::open(&mut desktop);

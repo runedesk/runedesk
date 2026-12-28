@@ -29,6 +29,22 @@ fn covered(bottom: f32) -> SafeAreaInsets {
     SafeAreaInsets(MarginF32 { left: 0.0, right: 0.0, top: TOP, bottom })
 }
 
+#[test]
+fn even_a_tablet_keeps_every_tab_in_its_window() {
+    for os in [OperatingSystem::Android, OperatingSystem::IOS] {
+        let mut desktop = Desktop::new(Options { os, ..Options::default() });
+        desktop.open("build");
+        desktop.window.get_by_role(Role::Tab).click_secondary();
+        desktop.window.run_ok();
+        assert!(desktop.shows("Duplicate"));
+        assert!(!desktop.shows("Detach"));
+        desktop.press(Key::Escape);
+        desktop.press_with(CTRL, Key::K);
+        desktop.type_text("detach");
+        assert!(!desktop.shows("Detach this tab"));
+    }
+}
+
 /// A phone, held upright.
 fn phone() -> Options {
     Options {
