@@ -16,6 +16,14 @@ use crate::ui::widgets;
 const DEEPEST: usize = 50;
 /// How many marks one paragraph can have. They can be inside each other too.
 const MOST_MARKS: usize = 2000;
+/// How many cells one table can have. Each row takes as much memory as the longest one.
+const MOST_CELLS: usize = 20_000;
+/// How many lines can have something in them. All of them are drawn for every frame, also
+/// those that are out of sight.
+const MOST_LINES: usize = 10_000;
+/// How many characters the view can go through for one paragraph. For some signs and for each
+/// link it looks at the whole paragraph again.
+const MOST_STEPS: usize = 200_000_000;
 /// What stays in sight from one page to the next.
 const OVERLAP: f32 = 40.0;
 /// More of an address than this says nothing new.
@@ -25,8 +33,8 @@ const EDGE: f32 = 16.0;
 
 pub struct Page {
     is_shown: bool,
-    is_too_deep: bool,
-    parts: Vec<Part>,
+    /// `None` for a text that is not safe to draw.
+    parts: Option<Vec<Part>>,
     /// Whether it has not been drawn yet.
     is_new: bool,
     /// Why a link led nowhere.
@@ -38,16 +46,13 @@ impl Page {
     pub fn of(file: &RemotePath, text: &str) -> Option<Self> {
         let name = file.name()?.to_string().to_ascii_lowercase();
         let is_markdown = [".md", ".markdown"].iter().any(|end| name.ends_with(end));
-        let is_too_deep = is_markdown && is_too_deep(text);
+        if !is_markdown {
+            return None;
+        }
+        let parts = safe_parts(text);
         // There is nothing to read in an empty file, only something to write.
-        let is_shown = !is_too_deep && !text.trim().is_empty();
-        is_markdown.then(|| Self {
-            is_shown,
-            is_too_deep,
-            parts: parts(text),
-            is_new: true,
-            problem: None,
-        })
+        let is_shown = parts.is_some() && !text.trim().is_empty();
+        Some(Self { is_shown, parts, is_new: true, problem: None })
     }
 
     /// Whether it is on the screen in place of the text.
@@ -58,8 +63,7 @@ impl Page {
     /// Goes from the text to the page, or back. The text may have changed since the last time.
     pub fn turn(&mut self, text: &str) {
         self.is_shown = !self.is_shown;
-        self.is_too_deep = is_too_deep(text);
-        self.parts = parts(text);
+        self.parts = safe_parts(text);
         self.problem = None;
     }
 
@@ -68,12 +72,10 @@ impl Page {
         if !self.is_shown {
             return None;
         }
-        if self.is_too_deep {
-            return Some(
-                "Too much in this file is inside something else to preview it.".to_owned(),
-            );
+        match self.parts {
+            Some(_) => self.problem.clone(),
+            None => Some("There is too much in this file to preview it.".to_owned()),
         }
-        self.problem.clone()
     }
 
     pub fn show(&mut self, ui: &mut Ui, text: &str, height: f32) {
@@ -86,36 +88,36 @@ impl Page {
             ui.scroll_with_delta(vec2(0.0, scrolled(ui.ctx(), height)));
             Frame::new().inner_margin(Margin::symmetric(20, EDGE as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if self.is_too_deep {
-                    return;
-                }
-                let (clicked, places) = draw(ui, text, &self.parts);
+                let Some(parts) = &self.parts else { return };
+                let (clicked, places) = draw(ui, text, parts);
                 if let Some(url) = clicked {
-                    self.follow(ui, url, &places);
+                    self.problem = follow(ui, url, parts, &places);
                 }
             });
         });
     }
+}
 
-    fn follow(&mut self, ui: &Ui, url: String, places: &[Rect]) {
-        self.problem = None;
-        if is_web(&url) {
-            return ui.ctx().open_url(OpenUrl::new_tab(url));
-        }
-        let place = url.strip_prefix('#').and_then(|name| places.get(find(&self.parts, name)?));
-        if let Some(place) = place {
-            return ui.scroll_to_rect(place.expand2(vec2(0.0, EDGE)), Some(Align::TOP));
-        }
-        let mut to: String = url.chars().take(LONGEST_SHOWN).collect();
-        if to.len() < url.len() {
-            to.push('…');
-        }
-        self.problem = Some(if url.starts_with('#') {
-            format!("This file has no heading “{to}”.")
-        } else {
-            format!("Only web addresses open from here. This link leads to “{to}”.")
-        });
+/// Goes where a link leads, or returns why it does not.
+fn follow(ui: &Ui, url: String, parts: &[Part], places: &[Rect]) -> Option<String> {
+    if is_web(&url) {
+        ui.ctx().open_url(OpenUrl::new_tab(url));
+        return None;
     }
+    let place = url.strip_prefix('#').and_then(|name| places.get(find(parts, name)?));
+    if let Some(place) = place {
+        ui.scroll_to_rect(place.expand2(vec2(0.0, EDGE)), Some(Align::TOP));
+        return None;
+    }
+    let mut to: String = url.chars().take(LONGEST_SHOWN).collect();
+    if to.len() < url.len() {
+        to.push('…');
+    }
+    Some(if url.starts_with('#') {
+        format!("This file has no heading “{to}”.")
+    } else {
+        format!("Only web addresses open from here. This link leads to “{to}”.")
+    })
 }
 
 /// Draws all parts below each other. Returns the link that was clicked, and where each part is.
@@ -154,23 +156,61 @@ fn scrolled(ctx: &Context, height: f32) -> f32 {
     keys.map(|key| if key == Command::PageUp { page } else { -page }).sum()
 }
 
-/// Whether drawing this could take more of the stack than there is. This only counts what
-/// could be inside something else, so it may say so of a text that is just very unusual.
-fn is_too_deep(text: &str) -> bool {
-    let mut fences = Fences::default();
-    let mut marks = 0;
-    for line in text.split('\n') {
-        // What is between fences is shown as it is.
-        if fences.take(line) || line.trim().is_empty() {
-            marks = 0;
-            continue;
-        }
-        marks += line.chars().filter(|it| "*_~[<`".contains(*it)).count();
-        if marks > MOST_MARKS || depth(line) > DEEPEST {
+fn safe_parts(text: &str) -> Option<Vec<Part>> {
+    is_safe(text).then(|| parts(text))
+}
+
+/// Whether drawing this neither ends RuneDesk nor keeps it busy for long, whatever the server
+/// put into the file.
+///
+/// A paragraph or a table ends at an empty line at the latest, so this counts what is between
+/// two of them. It does not look for what is code, where nothing would count: whoever finds a
+/// text in which the view sees less code than this does could hide anything there. So it also
+/// refuses some texts that are only very unusual.
+fn is_safe(text: &str) -> bool {
+    let mut lines = 0;
+    let mut load = Load::default();
+    text.split('\n').all(|line| {
+        if line.trim().is_empty() {
+            load = Load::default();
             return true;
         }
+        lines += 1;
+        load.add(line);
+        lines <= MOST_LINES && depth(line) <= DEEPEST && load.is_safe()
+    })
+}
+
+/// How much is between two empty lines.
+#[derive(Default)]
+struct Load {
+    lines: usize,
+    length: usize,
+    /// Marks that can be inside each other.
+    marks: usize,
+    /// Marks and links for which the view goes through the whole paragraph.
+    searches: usize,
+    /// The most columns that a line could have in a table.
+    columns: usize,
+}
+
+impl Load {
+    fn add(&mut self, line: &str) {
+        let count = |signs: &str| line.chars().filter(|it| signs.contains(*it)).count();
+        let marks = count("*_~[");
+        let links = line.matches("www.").count() + line.matches("://").count();
+        self.lines += 1;
+        self.length += line.len();
+        self.marks += marks;
+        self.searches += marks + count("])<`") + links;
+        self.columns = self.columns.max(count("|"));
     }
-    false
+
+    fn is_safe(&self) -> bool {
+        self.marks <= MOST_MARKS
+            && self.lines * self.columns <= MOST_CELLS
+            && self.searches * self.length <= MOST_STEPS
+    }
 }
 
 /// A piece of the text that is drawn by itself.
@@ -363,17 +403,25 @@ impl Fences {
             self.0 = opened_fence(line);
             return self.0.is_some();
         };
-        let rest = line.trim_start_matches(mark);
-        if line.len() - rest.len() >= length && rest.trim().is_empty() {
-            self.0 = None;
+        if let Some(line) = outside_code(line) {
+            let rest = line.trim_start_matches(mark);
+            if line.len() - rest.len() >= length && rest.trim().is_empty() {
+                self.0 = None;
+            }
         }
         true
     }
 }
 
-/// The fence that starts here. One that is indented can belong to a list and end with it, so
-/// what follows that one counts.
+/// The line without its indentation. With four spaces it would be code.
+fn outside_code(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches(' ');
+    (line.len() - rest.len() < 4).then_some(rest)
+}
+
+/// The fence that starts here.
 fn opened_fence(line: &str) -> Option<(char, usize)> {
+    let line = outside_code(line)?;
     let mark = line.chars().next().filter(|it| matches!(it, '`' | '~'))?;
     let info = line.trim_start_matches(mark);
     let length = line.len() - info.len();
@@ -387,7 +435,6 @@ fn depth(line: &str) -> usize {
     let mut rest = line;
     while let Some(next) = rest.chars().next() {
         let length = match next {
-            ' ' => 1,
             '>' => {
                 quotes += 1;
                 rest = &rest[1..];
@@ -398,6 +445,8 @@ fn depth(line: &str) -> usize {
                 rest = &rest[1..];
                 continue;
             }
+            // The view passes over every kind of space, not only the usual one.
+            _ if next.is_whitespace() => next.len_utf8(),
             // The box of a task, which can have a list right after it.
             '[' if ["[ ]", "[x]", "[X]"].iter().any(|task| rest.starts_with(task)) => 3,
             // Without a space it is a line across the page, or part of a word.
@@ -461,6 +510,8 @@ mod tests {
         let half = MOST_MARKS / 2;
         draw_alone(format!("{}{}", "*a ".repeat(half), "a* ".repeat(half)));
         draw_alone(format!("{}a{}", "*".repeat(half), "*".repeat(half)));
+        let quotes = ">".repeat(DEEPEST);
+        draw_alone(format!("{quotes}{}{}", "*a ".repeat(half), "a* ".repeat(half)));
     }
 
     #[test]
@@ -476,11 +527,29 @@ mod tests {
             "- > ".repeat(60_000),
             nested,
             "*a ".repeat(40_000) + &"a* ".repeat(40_000),
-            // Neither of these is a fence that goes on to the end.
+            // Nothing that looks like code hides it, and no other kind of space.
+            format!("```\n   ```\n{}", ">".repeat(1000)),
+            format!("  ```\n```\n{}", ">".repeat(1000)),
             format!("- a\n  ```\n\n{}", ">".repeat(1000)),
-            format!("``` `\n{}", ">".repeat(1000)),
-            format!("```\n```\n{}", ">".repeat(1000)),
-            format!("~~~\n```\n~~~~ \r\n{}", ">".repeat(1000)),
+            format!("```\n   ```\n{}", "*a ".repeat(4000)),
+            format!("> a\n\u{a0}{}", ">".repeat(1000)),
+            format!("- [ ] \u{a0}{}", ">".repeat(1000)),
+        ] {
+            assert!(!page("/a.md", &text).unwrap().is_shown(), "{}", &text[..40]);
+        }
+    }
+
+    #[test]
+    fn a_text_that_would_keep_the_view_busy_has_no_page() {
+        const LONGEST: usize = crate::files::PREVIEW;
+        for text in [
+            // Its rows would take gigabytes.
+            format!("{}|\n{}|\n{}", "|a".repeat(2000), "|-".repeat(2000), "a\n".repeat(8000)),
+            "]".repeat(LONGEST),
+            format!("www.a{}", ")".repeat(LONGEST - 5)),
+            "www.a ".repeat(LONGEST / 6),
+            "# a\n".repeat(LONGEST / 4),
+            "a\n\n".repeat(LONGEST / 3),
         ] {
             assert!(!page("/a.md", &text).unwrap().is_shown(), "{}", &text[..40]);
         }
@@ -500,6 +569,8 @@ mod tests {
             // Nothing here is a table or a heading.
             "a | b\n\n---\n\nText.\n",
             "```\n| a |\n|---|\n\nText.\n# a\n```\n\nText.\n",
+            "  ```\n# a\n  ```\nText.\n",
+            "```\n    ```\n# a\n   ```\nText.\n",
             "#a\n\n---\n---\n\n> a\n---\n",
             // The list goes on.
             "1. a\n\n   | a |\n   |---|\n\n   # A\n\n2. b\n\n   Text.\n",
@@ -600,7 +671,8 @@ mod tests {
     fn what_people_write_has_a_page() {
         let table = format!("| `a` | *b* |\n|---|---|\n{}\n", "| `a_b` | [c](d) |\n".repeat(200));
         for text in [
-            &*format!("```\n{}\n{}\n```", ">".repeat(1000), "*".repeat(5000)),
+            &*format!("```\n{}```\n", "    if a[0] | b_c > 1 {\n".repeat(900)),
+            &*"- [A name](https://example.com/a) and **more** of it.\n".repeat(400),
             &*format!("{}\n\n{}", "-".repeat(300), "*".repeat(300)),
             &*"A *word* and `another`.\n\n".repeat(5000),
             &*table,

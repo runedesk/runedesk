@@ -975,7 +975,7 @@ fn only_markdown_has_a_preview_and_only_with_something_in_it() {
     open_readme(&mut desktop, &remote, &">".repeat(50_000), false);
     assert_eq!(notes(&desktop).len(), 50_000, "drawing it would end RuneDesk");
     desktop.click("Preview");
-    assert!(desktop.shows("Too much in this file is inside something else"));
+    assert!(desktop.shows("There is too much in this file to preview it."));
 }
 
 #[test]
