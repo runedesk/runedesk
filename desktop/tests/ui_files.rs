@@ -993,7 +993,7 @@ fn a_link_in_a_preview_only_opens_a_web_address() {
     };
     let web = "https://example.com/a";
     assert_eq!(open(&format!("[a long enough link]({web})")), (Some(web.to_owned()), false));
-    for other in ["file:///C:/Windows/System32/calc.exe", "docs/setup.md", "#top", "ssh://a"] {
+    for other in ["file:///C:/Windows/System32/calc.exe", "docs/setup.md", "a.md#top", "ssh://a"] {
         assert_eq!(open(&format!("[a long enough link]({other})")), (None, true), "{other}");
     }
 }
@@ -1046,6 +1046,34 @@ fn a_preview_works_in_a_window_of_its_own() {
     child.press(CTRL, Key::E);
     settle(&mut child);
     assert!(child.paints("New") && !child.paints("# New") && child.paints("Not saved"));
+}
+
+#[test]
+fn a_link_to_a_heading_goes_there() {
+    let (mut desktop, remote) = nas(Options::default());
+    let space = "Some text.\n\n".repeat(60);
+    let text = format!(
+        "[to the second one](#the-end-1)\n\n[to nothing](#nowhere)\n\n{space}## The end\n\n\
+         {space}## The end\n\nLast words.\n\n[back up](#top)\n\n{space}"
+    );
+    open_readme(&mut desktop, &remote, &text, false);
+    let click = |desktop: &mut Desktop, label: &str| {
+        let at = desktop.window.get_by_label(label).rect().left_center() + Vec2::new(10.0, 0.0);
+        desktop.click_at(at, 1);
+        assert_eq!(desktop.opened(), None);
+        desktop.rest();
+    };
+    let page = desktop.place("Preview").bottom()..desktop.place("Close").top();
+    let top = |desktop: &Desktop, label: &str| desktop.window.get_by_label(label).rect().top();
+    let start = top(&desktop, "to nothing");
+    click(&mut desktop, "to nothing");
+    assert!(desktop.shows("This file has no heading “#nowhere”."));
+    click(&mut desktop, "to the second one");
+    assert!(!desktop.shows("This file has no heading"));
+    let words = top(&desktop, "Last words.");
+    assert!(page.contains(&words) && words < page.start + 120.0, "{words} in {page:?}");
+    click(&mut desktop, "back up");
+    assert_eq!(top(&desktop, "to nothing"), start);
 }
 
 /// The smallest phone.

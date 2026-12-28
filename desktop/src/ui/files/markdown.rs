@@ -1,8 +1,9 @@
 //! How a Markdown file looks, for someone who reads it rather than changes it.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use egui::{Context, Frame, Margin, OpenUrl, ScrollArea, Ui, vec2};
+use egui::{Align, Context, Frame, Margin, OpenUrl, Rect, ScrollArea, Ui, vec2};
 use fastframe_ui::{TextView, tokens};
 
 use crate::files::RemotePath;
@@ -19,15 +20,17 @@ const MOST_MARKS: usize = 2000;
 const OVERLAP: f32 = 40.0;
 /// More of an address than this says nothing new.
 const LONGEST_SHOWN: usize = 80;
+/// What is above and below the page.
+const EDGE: f32 = 16.0;
 
 pub struct Page {
     is_shown: bool,
     is_too_deep: bool,
-    parts: Vec<Range<usize>>,
+    parts: Vec<Part>,
     /// Whether it has not been drawn yet.
     is_new: bool,
-    /// Where a link leads that does not open.
-    elsewhere: Option<String>,
+    /// Why a link led nowhere.
+    problem: Option<String>,
 }
 
 impl Page {
@@ -43,7 +46,7 @@ impl Page {
             is_too_deep,
             parts: parts(text),
             is_new: true,
-            elsewhere: None,
+            problem: None,
         })
     }
 
@@ -57,7 +60,7 @@ impl Page {
         self.is_shown = !self.is_shown;
         self.is_too_deep = is_too_deep(text);
         self.parts = parts(text);
-        self.elsewhere = None;
+        self.problem = None;
     }
 
     /// What there is to say above it.
@@ -70,8 +73,7 @@ impl Page {
                 "Too much in this file is inside something else to preview it.".to_owned(),
             );
         }
-        let to = self.elsewhere.as_ref()?;
-        Some(format!("Only web addresses open from here. This link leads to “{to}”."))
+        self.problem.clone()
     }
 
     pub fn show(&mut self, ui: &mut Ui, text: &str, height: f32) {
@@ -82,41 +84,57 @@ impl Page {
         }
         area.show(ui, |ui| {
             ui.scroll_with_delta(vec2(0.0, scrolled(ui.ctx(), height)));
-            Frame::new().inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
+            Frame::new().inner_margin(Margin::symmetric(20, EDGE as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if self.is_too_deep {
                     return;
                 }
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut clicked = None;
-                for (index, part) in self.parts.iter().enumerate() {
-                    let part = &text[part.clone()];
-                    if index > 0 {
-                        ui.add_space(space_above(part, tokens(ui.ctx()).shape.font_size()));
-                    }
-                    // It would open anything, and that could start a local program.
-                    let view = TextView::markdown(part).open_links(false);
-                    clicked = ui.push_id(index, |ui| view.show(ui)).inner.clicked_link.or(clicked);
-                }
+                let (clicked, places) = draw(ui, text, &self.parts);
                 if let Some(url) = clicked {
-                    self.follow(ui.ctx(), url);
+                    self.follow(ui, url, &places);
                 }
             });
         });
     }
 
-    fn follow(&mut self, ctx: &Context, url: String) {
+    fn follow(&mut self, ui: &Ui, url: String, places: &[Rect]) {
+        self.problem = None;
         if is_web(&url) {
-            self.elsewhere = None;
-            ctx.open_url(OpenUrl::new_tab(url));
-            return;
+            return ui.ctx().open_url(OpenUrl::new_tab(url));
         }
-        let mut shown: String = url.chars().take(LONGEST_SHOWN).collect();
-        if shown.len() < url.len() {
-            shown.push('…');
+        let place = url.strip_prefix('#').and_then(|name| places.get(find(&self.parts, name)?));
+        if let Some(place) = place {
+            return ui.scroll_to_rect(place.expand2(vec2(0.0, EDGE)), Some(Align::TOP));
         }
-        self.elsewhere = Some(shown);
+        let mut to: String = url.chars().take(LONGEST_SHOWN).collect();
+        if to.len() < url.len() {
+            to.push('…');
+        }
+        self.problem = Some(if url.starts_with('#') {
+            format!("This file has no heading “{to}”.")
+        } else {
+            format!("Only web addresses open from here. This link leads to “{to}”.")
+        });
     }
+}
+
+/// Draws all parts below each other. Returns the link that was clicked, and where each part is.
+fn draw(ui: &mut Ui, text: &str, parts: &[Part]) -> (Option<String>, Vec<Rect>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let size = tokens(ui.ctx()).shape.font_size();
+    let mut clicked = None;
+    let mut places = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            ui.add_space(part.space_above(size));
+        }
+        // It would open anything, and that could start a local program.
+        let view = TextView::markdown(&text[part.text.clone()]).open_links(false);
+        let view = ui.push_id(index, |ui| view.show(ui)).inner;
+        places.push(view.response.rect);
+        clicked = view.clicked_link.or(clicked);
+    }
+    (clicked, places)
 }
 
 /// Lets someone choose between the page and the text. Returns whether they did.
@@ -155,31 +173,165 @@ fn is_too_deep(text: &str) -> bool {
     false
 }
 
-/// Splits the text after each table. Within one view all tables have the same name for egui,
-/// so they would share their clicks and how far they are scrolled. Tables in the same list or
-/// quote stay together, because a list that is split would start again.
-fn parts(text: &str) -> Vec<Range<usize>> {
-    let mut parts = Vec::new();
+/// A piece of the text that is drawn by itself.
+#[derive(Debug, PartialEq)]
+struct Part {
+    text: Range<usize>,
+    /// What it starts with.
+    first: Block,
+    /// What is right above it.
+    before: Block,
+    /// What a link calls its heading.
+    name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Block {
+    /// From 1, the largest, to 6.
+    Heading(usize),
+    /// A line across the page.
+    Line,
+    Other,
+}
+
+impl Part {
+    /// The space that one view would leave here.
+    fn space_above(&self, size: f32) -> f32 {
+        const USUAL: f32 = 12.0;
+        // How large the text of each heading is, and how much space it wants above it.
+        let heading = |level| match level {
+            1 => (size * 1.8, 1.1),
+            2 => (size * 4.0 / 3.0, 1.6),
+            3 => (size * 17.0 / 15.0, 1.4),
+            4 => (size, 1.4),
+            5 => (size * 14.0 / 15.0, 1.4),
+            _ => (size * 13.0 / 15.0, 1.4),
+        };
+        let around_line = (size * 1.6).round();
+        let below = match self.before {
+            Block::Heading(level) => heading(level).0 * 0.35,
+            Block::Line => around_line,
+            Block::Other => USUAL,
+        };
+        let space = match (self.first, self.before) {
+            (Block::Heading(level), Block::Heading(_)) => below + heading(level).0 * 0.25,
+            (Block::Heading(level), _) => below.max(heading(level).0 * heading(level).1),
+            (Block::Line, _) => below.max(around_line),
+            (Block::Other, _) => below,
+        };
+        space.round()
+    }
+}
+
+/// Splits the text before each heading and after each table.
+///
+/// A view does not say where its headings are, and links lead to them. All tables in one view
+/// have the same name for egui, so they would share their clicks and how far they are
+/// scrolled. What is in a list or a quote stays together, because a list that is split would
+/// start again.
+fn parts(text: &str) -> Vec<Part> {
+    let part = |at, first, before| Part { text: at..at, first, before, name: None };
+    let mut parts = vec![part(0, Block::Other, Block::Other)];
+    let mut names = HashMap::new();
     let mut fences = Fences::default();
-    let (mut start, mut at) = (0, 0);
-    let (mut has_table, mut is_apart) = (false, false);
-    let mut before = "";
-    for line in text.split_inclusive('\n') {
+    let (mut is_empty, mut has_table, mut is_apart) = (true, false, true);
+    let mut last = Block::Other;
+    let (mut at, mut above) = (0, "");
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         let was_open = fences.0.is_some();
         let is_code = fences.take(line);
-        // These two end whatever is before them. Other lines need an empty one for that.
-        let starts = is_code || is_heading(line) || is_apart && starts_block(line);
-        if has_table && !was_open && starts {
-            parts.push(start..at);
-            (start, has_table) = (at, false);
+        let starts = is_apart && !is_code && starts_block(line);
+        let is_line = is_apart && !is_code && is_line_across(line.trim_end());
+        let level = match lines.peek() {
+            _ if is_code => None,
+            _ if is_heading(line) => Some(line.len() - line.trim_start_matches('#').len()),
+            // Not a line across, a quote or a table.
+            Some(next) if starts && !is_line && !line.starts_with('>') && !line.contains('|') => {
+                underlined(next)
+            }
+            _ => None,
+        };
+        let first = match level {
+            Some(level) => Block::Heading(level),
+            None if is_line => Block::Line,
+            None => Block::Other,
+        };
+        if level.is_some() || has_table && !was_open && (starts || is_code) {
+            if !is_empty {
+                parts.push(part(at, first, last));
+            }
+            let part = parts.last_mut().expect("there is always one");
+            part.first = first;
+            part.name = level.map(|_| name(line, &mut names));
+            has_table = false;
         }
-        has_table |= !is_code && before.contains('|') && is_below_table_head(line);
-        is_apart = is_code || line.trim().is_empty();
-        before = if is_code { "" } else { line };
         at += line.len();
+        if level.is_some() && !is_heading(line) {
+            // The line below the heading.
+            at += lines.next().map_or(0, str::len);
+        }
+        parts.last_mut().expect("there is always one").text.end = at;
+        has_table |= !is_code && above.contains('|') && is_below_table_head(line);
+        let is_blank = !is_code && line.trim().is_empty();
+        if !is_blank {
+            (is_empty, last) = (false, first);
+        }
+        is_apart = is_code || is_blank || level.is_some();
+        above = if is_code { "" } else { line };
     }
-    parts.push(start..at);
     parts
+}
+
+/// The heading that a line like this makes of the one above it.
+fn underlined(line: &str) -> Option<usize> {
+    let line = line.trim_end();
+    let is_all = |mark| !line.is_empty() && line.chars().all(|it| it == mark);
+    if is_all('=') { Some(1) } else { is_all('-').then_some(2) }
+}
+
+/// What a link calls this heading, the way GitHub does it: in small letters, with a dash for
+/// each space, and without most other signs. The second one with the same name gets a number.
+fn name(line: &str, names: &mut HashMap<String, usize>) -> String {
+    let mut title = line.trim_start_matches('#').trim().to_owned();
+    if let Some((before, "")) = title.trim_end_matches('#').rsplit_once(' ') {
+        title.truncate(before.len());
+    }
+    // Only the text of a link is a part of the name, and nothing of a picture.
+    for start in ["![", "]("] {
+        while let Some(from) = title.find(start)
+            && let Some(length) = title[from..].find(')')
+        {
+            title.replace_range(from..=from + length, "");
+        }
+    }
+    let kept = title.trim().chars().filter(|it| it.is_alphanumeric() || "-_ ".contains(*it));
+    let name = kept.collect::<String>().to_lowercase().replace(' ', "-");
+    let count = names.entry(name.clone()).or_default();
+    *count += 1;
+    if *count == 1 { name } else { format!("{name}-{}", *count - 1) }
+}
+
+/// The part that a link to this name leads to.
+fn find(parts: &[Part], name: &str) -> Option<usize> {
+    let name = decoded(name).to_lowercase();
+    let found = parts.iter().position(|part| part.name.as_ref() == Some(&name));
+    // Browsers go to the start for these.
+    found.or_else(|| matches!(&*name, "" | "top").then_some(0))
+}
+
+/// Links can have the bytes of a letter as `%C3%BC`.
+fn decoded(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, after @ ..] = rest {
+        let digit = |at: usize| after.get(at).and_then(|it| char::from(*it).to_digit(16));
+        (rest, _) = match (first, digit(0), digit(1)) {
+            (b'%', Some(high), Some(low)) => (&after[2..], bytes.push((high * 16 + low) as u8)),
+            _ => (after, bytes.push(*first)),
+        };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn is_heading(line: &str) -> bool {
@@ -194,23 +346,6 @@ fn starts_block(line: &str) -> bool {
 
 fn is_below_table_head(line: &str) -> bool {
     line.contains('-') && line.trim().chars().all(|it| "|-: \t>".contains(it))
-}
-
-/// The space that one view would leave between a table and this.
-fn space_above(part: &str, size: f32) -> f32 {
-    const USUAL: f32 = 12.0;
-    let line = part.lines().next().unwrap_or_default().trim_end();
-    let sizes = match line.len() - line.trim_start_matches('#').len() {
-        _ if is_line_across(line) => 1.6,
-        _ if !is_heading(part) => 0.0,
-        1 => 1.8 * 1.1,
-        2 => 4.0 / 3.0 * 1.6,
-        3 => 17.0 / 15.0 * 1.4,
-        4 => 1.4,
-        5 => 14.0 / 15.0 * 1.4,
-        _ => 13.0 / 15.0 * 1.4,
-    };
-    (size * sizes).max(USUAL).round()
 }
 
 fn is_line_across(line: &str) -> bool {
@@ -293,7 +428,7 @@ mod tests {
     }
 
     /// Draws it with half of the stack that a program on Windows has.
-    fn draw(text: String) {
+    fn draw_alone(text: String) {
         let draw = move || {
             let ctx = Context::default();
             for _ in 0..2 {
@@ -320,12 +455,12 @@ mod tests {
 
     #[test]
     fn what_is_drawn_never_takes_the_whole_stack() {
-        draw(format!("{}a", ">".repeat(DEEPEST)));
-        draw(format!("{}a", "- ".repeat(DEEPEST)));
-        draw((0..DEEPEST).map(|depth| format!("{}- a\n", "  ".repeat(depth))).collect());
+        draw_alone(format!("{}a", ">".repeat(DEEPEST)));
+        draw_alone(format!("{}a", "- ".repeat(DEEPEST)));
+        draw_alone((0..DEEPEST).map(|depth| format!("{}- a\n", "  ".repeat(depth))).collect());
         let half = MOST_MARKS / 2;
-        draw(format!("{}{}", "*a ".repeat(half), "a* ".repeat(half)));
-        draw(format!("{}a{}", "*".repeat(half), "*".repeat(half)));
+        draw_alone(format!("{}{}", "*a ".repeat(half), "a* ".repeat(half)));
+        draw_alone(format!("{}a{}", "*".repeat(half), "*".repeat(half)));
     }
 
     #[test]
@@ -352,20 +487,22 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_split_after_its_tables_and_nowhere_else() {
+    fn a_text_is_split_at_its_headings_and_tables_and_nowhere_else() {
         const TABLE: &str = "| a | b |\n|---|:-:|\n| 1 | 2 |\n";
         let split = |text: &str| -> Vec<String> {
-            parts(text).into_iter().map(|part| text[part].to_owned()).collect()
+            parts(text).into_iter().map(|part| text[part.text].to_owned()).collect()
         };
         for whole in [
             "",
-            "# A\n\nText.\n\n- a\n\n- b\n",
+            "Text.\n\n- a\n\n- b\n",
+            "\n# A\n\nText.\n",
             TABLE,
-            // Nothing here is a table.
+            // Nothing here is a table or a heading.
             "a | b\n\n---\n\nText.\n",
-            "```\n| a |\n|---|\n\nText.\n```\n\nText.\n",
+            "```\n| a |\n|---|\n\nText.\n# a\n```\n\nText.\n",
+            "#a\n\n---\n---\n\n> a\n---\n",
             // The list goes on.
-            "1. a\n\n   | a |\n   |---|\n\n2. b\n\n   Text.\n",
+            "1. a\n\n   | a |\n   |---|\n\n   # A\n\n2. b\n\n   Text.\n",
         ] {
             assert_eq!(split(whole), [whole]);
         }
@@ -378,32 +515,84 @@ mod tests {
         }
         let in_list = "- a\n\n  | a |\n  |---|\n\n";
         assert_eq!(split(&format!("{in_list}{TABLE}")), [in_list, TABLE]);
+        let headings = ["Text.\n", "# A\n", "B\r\n===\r\n", "C\n-\nText.\n\n", "D\n---"];
+        assert_eq!(split(&headings.concat()), headings);
     }
 
     /// The space between two parts has to be the one that a single view would leave.
     #[test]
     fn nobody_sees_where_a_text_is_split() {
-        const TABLE: &str = "| a | b |\n|---|---|\n| 1 | 2 |\n\n";
-        let height = |views: &[&str]| {
+        let height = |text: &str, parts: &[Part]| {
             let ctx = Context::default();
             let mut height = 0.0;
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().top();
-                for (index, view) in views.iter().enumerate() {
-                    if index > 0 {
-                        ui.add_space(space_above(view, tokens(ui.ctx()).shape.font_size()));
-                    }
-                    ui.push_id(index, |ui| TextView::markdown(view).show(ui));
-                }
+                draw(ui, text, parts);
                 height = ui.cursor().top() - top;
             });
             output.textures_delta.clear();
             height
         };
-        for next in ["a", "# a", "## a", "### a", "#### a", "##### a", "###### a", "---", "> a"] {
-            let whole = format!("{TABLE}{next}");
-            assert_eq!(height(&[&whole]), height(&[TABLE, next]), "{next}");
+        let blocks = [
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+            "a",
+            "# a",
+            "## a",
+            "### a",
+            "#### a",
+            "##### a",
+            "###### a",
+            "a\n===",
+            "a\n---",
+            "---",
+            "> a",
+            "- a",
+            "```\na\n```",
+        ];
+        for before in blocks {
+            for next in blocks {
+                let text = format!("{before}\n\n{next}\n\n# b\n");
+                let whole = Part {
+                    text: 0..text.len(),
+                    first: Block::Other,
+                    before: Block::Other,
+                    name: None,
+                };
+                let parts = parts(&text);
+                assert!(parts.len() > 1);
+                assert_eq!(height(&text, &parts), height(&text, &[whole]), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn links_call_headings_what_github_calls_them() {
+        for (heading, name) in [
+            ("# Known limits", "known-limits"),
+            ("## What's new in 0.2.6?", "whats-new-in-026"),
+            ("## A & B - `some_code` ##", "a--b---some_code"),
+            ("### [The **guide**](https://example.com/a) here", "the-guide-here"),
+            ("# ![logo](a.png) Name", "name"),
+            ("# C#", "c"),
+            ("# Über uns", "über-uns"),
+            ("Title\n=====", "title"),
+        ] {
+            let parts = parts(heading);
+            assert_eq!(parts[0].name.as_deref(), Some(name), "{heading}");
+            assert_eq!(find(&parts, name), Some(0));
+        }
+        let parts = parts("Text.\n\n# Über\n\n# A\n\n# A\n\n```\n# B\n```\n");
+        for (name, part) in [
+            ("%C3%BCber", Some(1)),
+            ("A", Some(2)),
+            ("a-1", Some(3)),
+            ("", Some(0)),
+            ("top", Some(0)),
+            ("b", None),
+            ("a%", None),
+            ("%zz%C3", None),
+        ] {
+            assert_eq!(find(&parts, name), part, "{name}");
         }
     }
 
