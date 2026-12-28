@@ -96,6 +96,22 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - They need Linux on the server, with `sh` and `/proc`. The disk also needs `df`. What is missing is a dash. If nothing comes, the bar says why and offers another try. A server that sends more than one answer to a question has to wait with the rest.
 - The first sample has no CPU load and no network rate, because both compare two samples.
 
+### Claude Code and Codex
+
+- **Show Claude and Codex usage** is off to begin with, also in an older library. It needs **Show how busy a server is**. With either switch off there is no check and no channel for it.
+- Usage belongs to an account and changes slowly. An SSH terminal asks when it comes into view and every five minutes while it stays there. Each check has a channel of its own and at most 15 seconds. Neither the shell nor the other statistics wait for it.
+- The rings show the share used of five hours and a week. A narrow bar shows the fuller limit of each tool. Click or tap the name or the numbers to see both limits, the reset times on this computer and the age of the reading. Pointing at a gauge shows the same numbers. A limit disappears when it resets, even in the open window.
+- A Codex reading says **old** after ten minutes. That gives one missed check time to catch up. Claude Code reports after an answer, so a short break can leave a good reading unchanged. It says **old** after half an hour.
+- There is nothing extra on a server with neither tool. RuneDesk never asks for their logins or reads their login files. It makes no requests to their sites. The check filters the answers on the server. Only the numbers and whether the tools are available come back.
+- Codex answers through `codex app-server`, with its own login. RuneDesk looks in the usual places for npm, nvm and Bun without starting an interactive shell. It asks for the account limits after initialization. The length of the window says which limit it is. Sometimes the first is the week. A missing command, an older version or no login leaves no gauge. Without `~/.codex` nobody has used it there, so it is not started. The command needs `timeout -k` so even a stuck one ends on the server. macOS and old versions of BusyBox do not have that, so Codex is left out there.
+- Claude Code reports limits only on paid plans such as Pro and Max, and only after its first answer. **Set up Claude** asks before changing anything on that server. **Don't ask again for this session** hides the offer for that saved session. Turn **Show Claude and Codex usage** off and on again to bring the offer back for all sessions.
+- After setup, RuneDesk looks for the first Claude reading once a minute while the terminal is in sight, for at most an hour. These extra checks do not ask Codex.
+- With permission, RuneDesk uses SFTP to put `~/.claude/runedesk-usage.sh` on the server and have `statusLine` in `~/.claude/settings.json` run it. It creates the folder and file if needed. It changes only the command of an existing status line. The old command gets the same input and keeps its output. The script remembers the old entry for undo.
+- The script uses `sh` and `awk`. It saves only the percentages, the reset times and the time it saw them in `~/.claude/runedesk-usage`. A private temporary file takes its place in one step. An answer without limits leaves the last reading alone.
+- Open **Claude** in the bar and choose **Remove setup…** to restore the old status line and remove both RuneDesk files. Turning off checks leaves the setup in place. If someone replaced the status line, removal leaves the settings alone. If a changed status line still runs the script, RuneDesk leaves both alone and says why.
+- A last answer can leave a file of numbers behind. Setup accepts it if it is a regular file. It can replace an unused script only if the whole file matches a script RuneDesk would write. Neither file may be a link.
+- The settings must be a plain JSON object of at most 256 KiB. As for saving a text, RuneDesk checks again for changes before writing, follows a link and keeps the permissions. The time limit for checking ends before the first change. Once writing begins, only the individual SFTP requests have a time limit.
+
 ## Jump hosts
 
 - **A session can connect through another saved SSH session**, its jump host. That works for terminals, files and remote desktops. A jump host can have one of its own, so a chain can have any length.
@@ -308,7 +324,8 @@ The same program runs on Android 11 or newer and on iPhones and iPads with iOS 1
 
 The tests use the real interface without a window, real servers on the same computer, and invented data. These need people or devices that the tests do not have:
 
-- Separate windows on Windows, X11, Wayland and macOS, especially on two screens with different scales. The tests run the code that draws each window. They have no window manager.
+- Separate windows on Wayland and macOS, on two screens with different scales, and many of them at once. The tests run the code that draws each window. They have no window manager. A script has used real ones on Windows and X11, each with one screen.
+- What a signed-in Claude Code reports. The tests use invented answers. A signed-in Codex was tried once.
 - **On Windows:** Windows Hello, a real passkey and a real security key, the sound of a remote desktop, and moving the window to a monitor with another scale.
 - **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
 - **On a Mac:** everything beyond opening the window.

@@ -1,5 +1,7 @@
 //! How busy a server is: what its numbers mean, and the last minutes of them.
 
+pub mod limits;
+
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -14,6 +16,9 @@ pub enum Report {
     /// What it runs, as `uname -sr` says it.
     System(String),
     Sample(Sample),
+    Limits(limits::Reading),
+    /// Whether the status line is now set up, or why it could not be changed.
+    Claude(Result<bool, String>),
     /// There is nothing to see, for this reason.
     Unavailable(String),
 }

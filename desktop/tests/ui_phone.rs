@@ -413,6 +413,66 @@ fn an_ssh_config_comes_from_the_files_of_the_phone() {
     desktop.wait_until_saved("both", |library| library.sessions.len() == 2);
 }
 
+#[test]
+fn both_tools_fit_beside_the_server_on_a_small_phone() {
+    use runedesk::metrics::Report;
+    use runedesk::metrics::limits::{Claude, Limit, Limits, Reading};
+
+    let mut desktop = Desktop::new(Options {
+        prepare: Box::new(|store| {
+            let mut settings = store.load().unwrap().settings;
+            settings.show_usage = true;
+            store.save_settings(&settings).unwrap();
+        }),
+        ..small()
+    });
+    let connect = terminal(&mut desktop);
+    let now = harness::NOW / 1000;
+    let codex = Limits {
+        measured: now,
+        five_hours: Some(Limit { percent: 97.0, reset: now + 500 }),
+        week: Some(Limit { percent: 12.0, reset: now + 1500 }),
+    };
+    let claude = Claude::Installed(Limits {
+        measured: now - 1800,
+        week: Some(Limit { percent: 100.0, reset: now + 1500 }),
+        ..codex
+    });
+    desktop.report(&connect, Progress::Metrics(Report::Limits(Reading { claude, codex })));
+    assert!(desktop.paints("Claude") && desktop.paints("Codex"));
+    assert!(desktop.paints("100% old") && desktop.paints("97%"));
+    assert!(!desktop.paints("12%"));
+
+    let bar = desktop.place("Show charts").center().y;
+    let nodes = desktop.window.query_all_by(|node| node.raw_bounds().is_some());
+    let mut count = 0;
+    for node in nodes.filter(|node| node.rect().y_range().contains(bar)) {
+        let area = node.rect();
+        assert!(area.left() >= 0.0 && area.right() <= SMALL.x, "{area}");
+        count += 1;
+    }
+    assert!(count >= 6, "five gauges and the button");
+
+    let codex = desktop.place("Codex 97%").center();
+    tap(&mut desktop, codex);
+    assert!(desktop.paints("Codex usage") && desktop.paints("Just now"));
+    assert!(desktop.paints("97.0% used") && desktop.paints("12.0% used"));
+    assert!(!desktop.paints("Remove setup"));
+    desktop.click("Close");
+    let claude = desktop.place("Claude 100% old").center();
+    tap(&mut desktop, claude);
+    assert!(desktop.paints("Claude usage") && desktop.paints("Old · 30 minutes ago"));
+    assert!(desktop.paints("97.0% used") && desktop.paints("100.0% used"));
+    desktop.click("Remove setup…");
+    assert!(desktop.paints("Remove Claude Code usage?"));
+    desktop.click("Cancel");
+    let offer = Reading { claude: Claude::Available, ..Reading::default() };
+    desktop.report(&connect, Progress::Metrics(Report::Limits(offer)));
+    let setup = desktop.place("Claude Set up").center();
+    tap(&mut desktop, setup);
+    assert!(desktop.paints("Set up Claude Code usage?") && desktop.paints("Pro and Max"));
+}
+
 /// What takes the most room, each on a screen of its own.
 fn wide_scenes() -> Vec<Scene> {
     fn logins() -> Options {

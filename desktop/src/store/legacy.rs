@@ -515,6 +515,8 @@ impl Preferences {
             copy_on_select: self.take("copyOnSelect", defaults.copy_on_select),
             paste_newline_confirm: self.take("pasteNewlineConfirm", defaults.paste_newline_confirm),
             show_statistics: defaults.show_statistics,
+            show_usage: defaults.show_usage,
+            declined_claude: defaults.declined_claude,
             show_folders: defaults.show_folders,
             look_for_updates: defaults.look_for_updates,
         };

@@ -1,4 +1,4 @@
-//! A shell, files, forwards and statistics on a real OpenSSH server. `openssh.sh` starts one, which
+//! A shell, files, forwards, statistics and usage on a real OpenSSH server. `openssh.sh` starts one, which
 //! only a disposable machine should do. The server is this computer, so what it
 //! holds can be looked at from both sides.
 #![cfg(target_os = "linux")]
@@ -10,8 +10,10 @@ mod keys;
 mod server;
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use client::files::{Screen, names, noise, path};
@@ -20,6 +22,7 @@ use client::{Attempt, Client, until};
 use runedesk::files::{Answer, Contents, Kind, RemotePath, Ticket, Work};
 use runedesk::forward::State;
 use runedesk::librarian::SecretChange;
+use runedesk::metrics::limits::{Claude, Limits, Order, Reading};
 use runedesk::metrics::{Report, Sample};
 use runedesk::model::{
     AuthMethod, ForwardDirection, Protocol, SessionDraft, SessionFields, SshOptions,
@@ -324,4 +327,96 @@ fn linux_says_how_busy_it_is() {
     let uptime = fs::read_to_string("/proc/uptime").unwrap();
     let uptime: f64 = uptime.split_whitespace().next().unwrap().parse().unwrap();
     assert!((uptime - last.uptime.unwrap()).abs() < 30.0, "{uptime} {last:?}");
+}
+
+#[test]
+#[ignore = "needs the server that openssh.sh starts"]
+fn usage_comes_from_both_tools_and_the_setup_leaves_nothing_behind() {
+    let home = PathBuf::from(variable("HOME"));
+    let (claude, codex, bin) = (home.join(".claude"), home.join(".codex"), home.join(".local/bin"));
+    assert!(!claude.exists() && !codex.exists(), "somebody uses them here");
+    fs::create_dir(&claude).unwrap();
+    fs::create_dir(&codex).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    // Codex answers one question after another, and stays until nobody asks any more.
+    let answers = r#"#!/bin/sh
+[ "$1" = app-server ] || exit 1
+soon=$(($(date +%s) + 600))
+read -r _ && echo '{"id":0,"result":{}}'
+read -r _ && read -r _ && echo '{"id":1,"result":{"rateLimits":{
+    "primary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":'$soon'},
+    "secondary":{"usedPercent":34.5,"windowDurationMins":300,"resetsAt":'$soon'}}}}' | tr -d '\n'
+echo
+cat > /dev/null
+"#;
+    for (name, program) in [("claude", "#!/bin/sh\n"), ("codex", answers)] {
+        fs::write(bin.join(name), program).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let settings = claude.join("settings.json");
+    let before = r#"{ "statusLine": {"type": "command", "command": "wc -l; echo 'mine'"} }"#;
+    fs::write(&settings, before).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o640)).unwrap();
+
+    let mut client = Client::new();
+    let attempt = sign_in(&mut client, Protocol::Ssh);
+    let seen = std::cell::Cell::new(0);
+    let next = |what: &str| {
+        until(what, || {
+            let reports = client.reports_of(attempt.connection).into_iter().skip(seen.get());
+            for report in reports {
+                seen.set(seen.get() + 1);
+                if let Progress::Metrics(report @ (Report::Limits(_) | Report::Claude(_))) = report
+                {
+                    return Some(report);
+                }
+            }
+            None
+        })
+    };
+    let look = || {
+        client.send(&attempt, Input::Usage(Order::Stop));
+        client.send(&attempt, Input::Usage(Order::Start));
+        let Report::Limits(reading) = next("the limits") else { panic!() };
+        reading
+    };
+    let shares = |limits: Limits| {
+        (limits.five_hours.map(|limit| limit.percent), limits.week.map(|limit| limit.percent))
+    };
+    let Reading { claude: offer, codex: limits } = look();
+    assert_eq!((offer, shares(limits)), (Claude::Available, (Some(34.5), Some(12.0))));
+
+    client.send(&attempt, Input::Usage(Order::Install));
+    assert_eq!(next("it is set up"), Report::Claude(Ok(true)));
+    assert_eq!(look().claude, Claude::Installed(Limits::default()));
+    // The same as Claude Code does after an answer.
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    let mut line = Command::new("sh")
+        .args(["-c", json["statusLine"]["command"].as_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let soon = jiff::Timestamp::now().as_second() + 600;
+    let state = serde_json::json!({"rate_limits": {
+        "five_hour": {"used_percentage": 56.5, "resets_at": soon},
+        "seven_day": {"used_percentage": 78, "resets_at": soon},
+    }});
+    writeln!(line.stdin.take().unwrap(), "{state:#}").unwrap();
+    let output = line.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "12\nmine\n");
+    let Claude::Installed(limits) = look().claude else { panic!() };
+    assert_eq!(shares(limits), (Some(56.5), Some(78.0)));
+
+    client.send(&attempt, Input::Usage(Order::Remove));
+    assert_eq!(next("it is removed"), Report::Claude(Ok(false)));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+    assert_eq!(fs::metadata(&settings).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(client::files::names_in(&claude), ["settings.json"]);
+    for folder in [claude, codex] {
+        fs::remove_dir_all(folder).unwrap();
+    }
+    for name in ["claude", "codex"] {
+        fs::remove_file(bin.join(name)).unwrap();
+    }
 }

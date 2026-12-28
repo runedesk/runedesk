@@ -595,6 +595,11 @@ pub struct Settings {
     /// Whether servers are asked how busy they are while someone looks at them.
     #[serde(default = "yes")]
     pub show_statistics: bool,
+    #[serde(default)]
+    pub show_usage: bool,
+    /// Saved sessions where nobody wants the offer to set up Claude Code again.
+    #[serde(default)]
+    pub declined_claude: std::collections::BTreeSet<SessionId>,
     /// Whether RuneDesk asks GitHub for new versions by itself, and downloads them.
     #[serde(default = "yes")]
     pub look_for_updates: bool,
@@ -624,6 +629,8 @@ impl Default for Settings {
             copy_on_select: true,
             paste_newline_confirm: true,
             show_statistics: true,
+            show_usage: false,
+            declined_claude: Default::default(),
             look_for_updates: true,
             show_folders: true,
         }
@@ -788,6 +795,17 @@ mod tests {
     fn failing_fields(draft: &SessionDraft) -> Vec<Field> {
         let errors = draft.validate(|_| None).expect_err("draft should be invalid");
         errors.into_iter().map(|error| error.field).collect()
+    }
+
+    #[test]
+    fn an_older_library_does_not_start_asking_for_usage() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        let object = old.as_object_mut().unwrap();
+        object.remove("show_usage");
+        object.remove("declined_claude");
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert!(settings.show_statistics && !settings.show_usage);
+        assert!(settings.declined_claude.is_empty());
     }
 
     #[test]

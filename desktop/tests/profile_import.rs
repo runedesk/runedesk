@@ -223,6 +223,8 @@ fn sessions_of_every_protocol_survive_import_and_restart() {
             copy_on_select: false,
             paste_newline_confirm: false,
             show_statistics: true,
+            show_usage: false,
+            declined_claude: Default::default(),
             show_folders: true,
             look_for_updates: true,
         },

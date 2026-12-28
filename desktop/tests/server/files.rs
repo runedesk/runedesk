@@ -33,6 +33,8 @@ pub struct Disk {
     /// How long it takes to read, to write and to list. Tests change it while
     /// something is going on.
     pub pace: Duration,
+    /// How long an open for writing takes after it has emptied the file.
+    pub after_truncate: Duration,
     /// The most it sends for one request to read.
     pub most: usize,
     /// How much still fits on it.
@@ -80,6 +82,7 @@ impl Default for Disk {
             denied: HashSet::new(),
             requests: Vec::new(),
             pace: Duration::ZERO,
+            after_truncate: Duration::ZERO,
             most: usize::MAX,
             room: usize::MAX,
             full_at_the_end: false,
@@ -385,6 +388,12 @@ impl russh_sftp::server::Handler for Files {
             }
             path
         };
+        if flags.contains(OpenFlags::TRUNCATE) {
+            let delay = self.disk.lock().unwrap().after_truncate;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let handle = self.handle();
         self.files.insert(handle.clone(), path);
         Ok(Handle { id, handle })

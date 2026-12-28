@@ -122,8 +122,7 @@ pub struct Options {
     pub commands: Commands,
 }
 
-/// What the server does with commands. They ask for statistics, or for the folder of the
-/// shell.
+/// What the server does with commands for statistics, usage and the shell's folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Commands {
     /// It answers each line with numbers.
@@ -482,6 +481,11 @@ impl Connection {
             *asked += 1;
             *asked
         };
+        if self.options.commands == Commands::Answer
+            && self.seen.lock().unwrap().commands[command] == "sh -s"
+        {
+            return Ok(());
+        }
         let is_last = match self.options.commands {
             Commands::Answer => false,
             Commands::AnswerTimes(most) => times > most,
@@ -679,6 +683,7 @@ impl server::Handler for Connection {
                 self.end_command(channel, session)
             }
             Commands::KeepSilent => Ok(()),
+            _ if command == b"sh -s" => Ok(()),
             Commands::Babble(line) => {
                 let lines = line.repeat(10_000);
                 let channel = opened.unwrap();

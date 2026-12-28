@@ -127,6 +127,7 @@ pub enum Input {
     Forward(forward::Order),
     /// Whether someone looks at the statistics of the server.
     Metrics(bool),
+    Usage(metrics::limits::Order),
     /// Whether someone wants to know which folder the shell is in.
     Follow(bool),
     /// Someone went to a folder, and the shell should come along. Only while somebody wants

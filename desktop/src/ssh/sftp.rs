@@ -114,7 +114,7 @@ pub(super) type Outcome<T> = Result<T, Problem>;
 
 pub struct Sftp {
     pub(super) raw: RawSftpSession,
-    home: RemotePath,
+    pub(super) home: RemotePath,
 }
 
 impl Sftp {
@@ -267,7 +267,7 @@ impl Sftp {
     }
 
     /// The first bytes of a file, no more than `limit`.
-    async fn start_of(&self, file: &RemotePath, limit: usize) -> Outcome<Vec<u8>> {
+    pub(super) async fn start_of(&self, file: &RemotePath, limit: usize) -> Outcome<Vec<u8>> {
         let handle = self.open_file(file, OpenFlags::READ).await?;
         let mut parts = std::pin::pin!(self.parts(&handle, limit as u64));
         let mut bytes = Vec::new();
@@ -317,7 +317,7 @@ impl Sftp {
     }
 
     /// Writes into the file itself, for the same reasons as an upload that replaces one.
-    async fn write_over(&self, file: &RemotePath, contents: &[u8]) -> Outcome<()> {
+    pub(super) async fn write_over(&self, file: &RemotePath, contents: &[u8]) -> Outcome<()> {
         let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE;
         let handle = self.open_file(file, flags).await?;
         let written = async {
@@ -453,7 +453,7 @@ impl Sftp {
     }
 }
 
-async fn real_path(raw: &RawSftpSession, path: &RemotePath) -> Outcome<RemotePath> {
+pub(super) async fn real_path(raw: &RawSftpSession, path: &RemotePath) -> Outcome<RemotePath> {
     let answer = raw.realpath(path.as_bytes()).await?.files.into_iter().next();
     let mut real = answer.map(|file| file.filename.into_bytes()).unwrap_or_default();
     // It is the same folder without a slash at the end, but this names it.

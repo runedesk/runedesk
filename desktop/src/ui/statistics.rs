@@ -1,6 +1,8 @@
 //! How busy the server of a connection is: a bar below its terminal, and charts
 //! above that bar for whoever wants more.
 
+mod limits;
+
 use std::f32::consts::TAU;
 use std::time::Instant;
 
@@ -113,6 +115,7 @@ pub struct Statistics {
     asked: bool,
     system: Option<String>,
     history: History,
+    pub(super) limits: limits::Bar,
     problem: Option<String>,
 }
 
@@ -127,15 +130,20 @@ impl Statistics {
 
     /// Someone can see them from now on.
     pub fn enter(&mut self, scene: &mut Scene, tab: &Tab) {
-        if tab.state == TabState::Open && !self.asked {
+        if tab.state != TabState::Open {
+            return;
+        }
+        if !self.asked {
             self.connection = Some(tab.connection);
             self.ask(scene, tab.connection);
         }
+        self.limits.show(scene, tab, scene.library.settings.show_usage);
     }
 
     /// Nobody looks any more, so nobody has to count.
     pub fn leave(&mut self, scene: &mut Scene) {
         if let Some(connection) = self.connection.filter(|_| std::mem::take(&mut self.asked)) {
+            self.limits.hide(scene, connection);
             scene.actions.push(Action::Send(connection, Input::Metrics(false)));
         }
     }
@@ -148,6 +156,8 @@ impl Statistics {
 
     pub fn receive(&mut self, now: Instant, report: Report) {
         match report {
+            Report::Limits(reading) => self.limits.receive(reading),
+            Report::Claude(result) => self.limits.changed(result),
             Report::System(name) => self.system = Some(name),
             Report::Sample(sample) => {
                 self.problem = None;
@@ -172,8 +182,11 @@ impl Statistics {
         name: Option<&str>,
         has_charts: bool,
     ) -> bool {
-        let is_wide = ui.available_width() >= WIDE;
-        let is_narrow = scene.is_narrow;
+        let tools = self.limits.tools(scene, tab);
+        let has_tools = !tools.is_empty();
+        let width = ui.available_width();
+        let is_wide = width >= WIDE + if has_tools { 400.0 } else { 0.0 };
+        let is_narrow = scene.is_narrow || (has_tools && width < 960.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_nothing = self.has_nothing();
@@ -189,7 +202,11 @@ impl Statistics {
                 self.ask(scene, tab.connection);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if let Some(name) = name {
+                if has_tools && ui.available_width() < 640.0 {
+                    toggle |= self.limits.small(ui, scene, self.history.latest(), &tools);
+                    return;
+                }
+                if let Some(name) = name.filter(|_| !has_tools || width >= 1160.0) {
                     ui.scope(|ui| {
                         ui.set_max_width(160.0);
                         let name = RichText::new(name).size(12.5).strong();
@@ -200,6 +217,9 @@ impl Statistics {
                 if !has_nothing {
                     toggle |= self.gauges(ui, is_wide, is_narrow);
                     ui.add_space(6.0);
+                }
+                if has_tools {
+                    self.limits.gauges(ui, scene, &tools);
                 }
                 if ui.available_width() >= NARROW {
                     self.about(ui, has_nothing);

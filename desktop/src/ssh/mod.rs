@@ -14,6 +14,7 @@ mod sign_in;
 mod stream;
 mod transfer;
 mod tunnel;
+mod usage;
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
-use futures_util::future::join4;
+use futures_util::future::join5;
 use russh::client::{self, Handle, Msg};
 use russh::{Channel, ChannelMsg, Disconnect, Pty};
 use tokio::net::{TcpStream, lookup_host};
@@ -449,6 +450,7 @@ struct Tools {
     files: UnboundedSender<crate::files::Order>,
     forwards: UnboundedSender<crate::forward::Order>,
     metrics: UnboundedSender<bool>,
+    usage: UnboundedSender<crate::metrics::limits::Order>,
     folder: UnboundedSender<bool>,
     /// Where the shell should go. Only the last one counts.
     destination: watch::Sender<Option<Destination>>,
@@ -466,14 +468,16 @@ impl Tools {
         let (files, file_orders) = unbounded_channel();
         let (forwards, forward_orders) = unbounded_channel();
         let (metrics, metrics_wanted) = unbounded_channel();
+        let (usage, usage_orders) = unbounded_channel();
         let (folder, folder_wanted) = unbounded_channel();
         let (destination, wish) = watch::channel(None);
         let Link { handle, line, routes, .. } = link;
         let report = || report.clone();
-        let work = join4(
+        let work = join5(
             files::serve(handle, None, file_orders, report()),
             forward::serve(handle, routes.clone(), line.backlog(), forward_orders, report()),
             metrics::serve(handle, metrics_wanted, report()),
+            usage::serve(handle, usage_orders, report()),
             folder::serve(
                 handle,
                 folder_wanted,
@@ -481,7 +485,7 @@ impl Tools {
                 report(),
             ),
         );
-        (Self { files, forwards, metrics, folder, destination }, work.map(drop))
+        (Self { files, forwards, metrics, usage, folder, destination }, work.map(drop))
     }
 
     /// The other ends live as long as the session.
@@ -489,6 +493,7 @@ impl Tools {
         match input {
             Input::Files(order) => drop(self.files.send(order)),
             Input::Forward(order) => drop(self.forwards.send(order)),
+            Input::Usage(order) => drop(self.usage.send(order)),
             Input::Metrics(wanted) => drop(self.metrics.send(wanted)),
             Input::Follow(wanted) => drop(self.folder.send(wanted)),
             Input::BringShell(ticket, folder) => {

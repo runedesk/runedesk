@@ -148,7 +148,10 @@ impl Panes {
     pub fn has_dialog(&self, scene: &Scene) -> bool {
         let front = scene.front().and_then(|tab| self.panes.get(&tab.id));
         front.is_some_and(|pane| {
-            pane.paste.is_some() || pane.files.has_dialog() || pane.forwards.has_dialog()
+            pane.paste.is_some()
+                || pane.files.has_dialog()
+                || pane.forwards.has_dialog()
+                || pane.statistics.limits.has_dialog()
         })
     }
 
@@ -500,6 +503,7 @@ impl Panes {
             return;
         };
         if let Some(pane) = self.panes.get_mut(&target.tab.id) {
+            pane.statistics.limits.dialog(ctx, scene, target.tab);
             pane.confirm_paste(ctx, scene, target);
             if pane.files.has_dialog() {
                 // The text that was waiting for its connection is back.

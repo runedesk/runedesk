@@ -55,6 +55,9 @@ impl SettingsPage {
             settings.require_os_auth = true;
             scene.actions.push(Action::StopVerifying);
         }
+        if settings.show_usage && !scene.library.settings.show_usage {
+            settings.declined_claude.clear();
+        }
         if settings != scene.library.settings {
             change(scene, settings);
         }
@@ -249,6 +252,14 @@ fn terminal(ui: &mut Ui, settings: &mut Settings, fonts: &Fonts) {
         "In a bar below its terminal. RuneDesk runs a small command on the server for that, \
          only while you look at the terminal. It needs Linux.",
     );
+    ui.add_enabled_ui(settings.show_statistics, |ui| {
+        widgets::explained(
+            ui,
+            Toggle::new(&mut settings.show_usage, "Show Claude and Codex usage"),
+            "Every five minutes while the bar is in sight. Codex uses its own login. \
+             Turn this off and on again to offer Claude Code setup in all sessions.",
+        );
+    });
 }
 
 fn security(ui: &mut Ui, settings: &mut Settings, scene: &mut Scene) {

@@ -9,6 +9,7 @@ use egui::{Key, Modifiers, Role, Vec2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use harness::{CTRL, Desktop, Options, Scene};
 use runedesk::forward::{Order, State};
+use runedesk::metrics::limits::{Claude, Limit, Limits, Order as UsageOrder, Reading};
 use runedesk::metrics::{Report, Sample, Usage};
 use runedesk::model::{ForwardDirection, ForwardId, ForwardRule, SessionId, Theme};
 use runedesk::platform::paths::AppPaths;
@@ -31,6 +32,7 @@ struct Asked {
     keys: String,
     forwards: Vec<Order>,
     metrics: Vec<bool>,
+    usage: Vec<UsageOrder>,
 }
 
 impl Shell {
@@ -51,6 +53,7 @@ impl Shell {
             match input {
                 Input::Keys(keys) => asked.keys += &String::from_utf8(keys).unwrap(),
                 Input::Forward(order) => asked.forwards.push(order),
+                Input::Usage(order) => asked.usage.push(order),
                 Input::Metrics(is_wanted) => asked.metrics.push(is_wanted),
                 Input::Resized => {}
                 other => panic!("{other:?}"),
@@ -684,6 +687,174 @@ fn a_bar_below_the_terminal_says_how_busy_the_server_is() {
     assert!(bar.top() >= terminal.bottom(), "{bar} is not below {terminal}");
 }
 
+fn with_usage() -> Options {
+    Options {
+        size: Vec2::new(1440.0, 900.0),
+        prepare: Box::new(|store| {
+            let mut settings = store.load().unwrap().settings;
+            settings.show_usage = true;
+            store.save_settings(&settings).unwrap();
+        }),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn usage_needs_both_switches_and_a_visible_terminal() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = Shell::open(&mut desktop);
+    assert!(shell.asked(&desktop).usage.is_empty());
+    desktop.open_settings();
+    desktop.click("Show Claude and Codex usage");
+    desktop.wait_until_saved("usage", |library| library.settings.show_usage);
+    assert!(shell.asked(&desktop).usage.is_empty());
+    desktop.press_with(CTRL, Key::Tab);
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Start]);
+    shell.sends(&mut desktop, Report::Limits(Reading::default()));
+    assert!(!desktop.shows("Claude") && !desktop.shows("Codex"));
+    desktop.click("Sessions");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Stop]);
+    desktop.press_with(CTRL, Key::Tab);
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Start]);
+    desktop.open_settings();
+    desktop.click("Show how busy a server is");
+    desktop.wait_until_saved("no bar", |library| !library.settings.show_statistics);
+    desktop.press_with(CTRL, Key::Tab);
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Stop]);
+}
+
+#[test]
+fn usage_ages_and_each_limit_goes_away_when_it_resets() {
+    let mut desktop = Desktop::new(with_usage());
+    let shell = Shell::open(&mut desktop);
+    let measured = harness::NOW / 1000;
+    let codex = Limits {
+        measured,
+        five_hours: Some(Limit { percent: 33.4, reset: measured + 900 }),
+        week: Some(Limit { percent: 89.0, reset: measured + 1800 }),
+    };
+    let claude = Claude::Installed(Limits {
+        measured,
+        week: Some(Limit { percent: 76.0, reset: measured + 900 }),
+        five_hours: None,
+    });
+    shell.sends(&mut desktop, Report::Limits(Reading { codex, claude }));
+    assert!(desktop.paints("33%") && desktop.paints("89%") && desktop.paints("76%"));
+    let point = desktop.window.get_by_label("Codex").rect().center();
+    desktop.window.hover_at(point);
+    desktop.rest();
+    assert!(desktop.paints("5 hours · 33.4% used · resets 2026-07-12 10:08"));
+    assert!(desktop.paints("Week · 89.0% used · resets 2026-07-12 10:23"));
+    desktop.skip(Duration::from_secs(600));
+    let point = desktop.window.get_by_label("Codex").rect().center();
+    desktop.window.hover_at(point);
+    desktop.rest();
+    assert!(desktop.paints("Old · 10 minutes ago"));
+    desktop.window.hover_at(pos2(100.0, 300.0));
+    desktop.skip(Duration::from_secs(300));
+    assert!(!desktop.paints("33%") && !desktop.paints("76%"));
+    assert!(desktop.paints("89%") && desktop.paints("old"));
+    desktop.skip(Duration::from_secs(900));
+    assert!(!desktop.shows("Codex"));
+    assert!(desktop.shows("Claude"), "one can still undo the setup");
+}
+
+#[test]
+fn either_gauge_opens_live_usage_and_claude_can_wait_half_an_hour() {
+    let mut desktop = Desktop::new(with_usage());
+    let shell = Shell::open(&mut desktop);
+    let now = harness::NOW / 1000;
+    let codex = Limits {
+        measured: now - 600,
+        five_hours: Some(Limit { percent: 18.0, reset: now + 900 }),
+        week: Some(Limit { percent: 73.0, reset: now + 1800 }),
+    };
+    let claude = Claude::Installed(Limits {
+        measured: now - 1799,
+        five_hours: Some(Limit { percent: 20.0, reset: now + 300 }),
+        ..codex
+    });
+    shell.sends(&mut desktop, Report::Limits(Reading { codex, claude }));
+    desktop.click("Codex");
+    assert!(desktop.paints("Codex usage"));
+    assert!(desktop.paints("5 hours · 18.0% used · resets 2026-07-12 10:08"));
+    assert!(desktop.paints("Week · 73.0% used · resets 2026-07-12 10:23"));
+    assert!(desktop.paints("Old · 10 minutes ago"));
+    assert!(!desktop.paints("Remove setup"));
+    desktop.click("Close");
+    let percent = desktop.window.get_by_label("20%").rect().center();
+    desktop.click_at(percent, 1);
+    desktop.window.run_ok();
+    assert!(desktop.paints("Claude usage") && desktop.paints("Remove setup…"));
+    assert!(desktop.paints("29 minutes ago") && !desktop.paints("Old · 29 minutes ago"));
+    desktop.skip(Duration::from_secs(1));
+    assert!(desktop.paints("Old · 30 minutes ago"));
+    desktop.skip(Duration::from_secs(299));
+    assert!(!desktop.paints("20.0% used") && desktop.paints("73.0% used"));
+    desktop.click("Close");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Start]);
+}
+
+fn offer(desktop: &mut Desktop) -> Shell {
+    let shell = Shell::open(desktop);
+    let reading = Reading { claude: Claude::Available, ..Default::default() };
+    shell.sends(desktop, Report::Limits(reading));
+    assert_eq!(shell.asked(desktop).usage, [UsageOrder::Start]);
+    desktop.click("Set up Claude");
+    assert!(desktop.shows("runedesk-usage.sh") && desktop.shows("settings.json"));
+    assert!(desktop.shows("Pro and Max") && desktop.shows("after its first answer"));
+    assert!(shell.asked(desktop).usage.is_empty());
+    shell
+}
+
+#[test]
+fn switching_usage_off_and_back_on_brings_the_claude_offer_back() {
+    let mut desktop = Desktop::new(with_usage());
+    let shell = offer(&mut desktop);
+    desktop.click("Don't ask again for this session");
+    desktop.wait_until_saved("the choice", |library| library.settings.declined_claude.len() == 1);
+    desktop.wait_gone("Set up Claude");
+    assert!(shell.asked(&desktop).usage.is_empty());
+    desktop.open_settings();
+    desktop.click("Show Claude and Codex usage");
+    desktop.wait_until_saved("off", |library| !library.settings.show_usage);
+    desktop.settle();
+    desktop.click("Show Claude and Codex usage");
+    desktop.wait_until_saved("the offers are back", |library| {
+        library.settings.show_usage && library.settings.declined_claude.is_empty()
+    });
+    desktop.press_with(CTRL, Key::Tab);
+    desktop.wait_for("Set up Claude");
+}
+
+#[test]
+fn only_an_agreement_changes_the_status_line_in_either_direction() {
+    let mut desktop = Desktop::new(with_usage());
+    let shell = offer(&mut desktop);
+    desktop.click("Cancel");
+    assert!(shell.asked(&desktop).usage.is_empty());
+    desktop.click("Set up Claude");
+    desktop.click("Set up");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Install]);
+    shell.sends(&mut desktop, Report::Claude(Err("No SFTP here.".into())));
+    assert!(desktop.shows("No SFTP here."));
+    desktop.click("Close");
+    desktop.click("Set up Claude");
+    desktop.click("Set up");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Install]);
+    shell.sends(&mut desktop, Report::Claude(Ok(true)));
+    desktop.click("Claude");
+    assert!(desktop.shows("Pro and Max") && desktop.shows("after its first answer"));
+    assert!(!desktop.shows("Remove Claude Code usage?"));
+    desktop.click("Remove setup…");
+    assert!(desktop.shows("Remove Claude Code usage?"));
+    assert!(shell.asked(&desktop).usage.is_empty());
+    desktop.click("Remove");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Remove]);
+    shell.sends(&mut desktop, Report::Claude(Ok(false)));
+    assert!(desktop.shows("Set up Claude"));
+}
+
 #[test]
 fn each_window_stops_only_its_own_statistics() {
     let mut desktop = Desktop::new(Options::default());
@@ -976,7 +1147,37 @@ fn scenes() -> Vec<Scene> {
             desktop.report(&connect, Progress::Metrics(Report::Sample(sample(second))));
         }
     }
+    fn usage(desktop: &mut Desktop, is_set_up: bool) {
+        statistics(desktop);
+        let now = harness::NOW / 1000 + 240;
+        let limits = |five_hours, week| Limits {
+            measured: now - 60,
+            five_hours: Some(Limit { percent: five_hours, reset: now + 9_000 }),
+            week: Some(Limit { percent: week, reset: now + 300_000 }),
+        };
+        let claude =
+            if is_set_up { Claude::Installed(limits(62.0, 31.0)) } else { Claude::Available };
+        let reading = Reading { claude, codex: limits(18.0, 93.0) };
+        let connect = desktop.connects().pop().unwrap();
+        desktop.report(&connect, Progress::Metrics(Report::Limits(reading)));
+    }
     vec![
+        ("usage", with_usage, |desktop| usage(desktop, true)),
+        (
+            "usage-small",
+            || Options { size: Vec2::new(1024.0, 640.0), ..with_usage() },
+            |desktop| {
+                usage(desktop, true);
+            },
+        ),
+        ("usage-details", with_usage, |desktop| {
+            usage(desktop, true);
+            desktop.click("Claude");
+        }),
+        ("usage-offer", with_usage, |desktop| {
+            usage(desktop, false);
+            desktop.click("Set up Claude");
+        }),
         ("forwards", with_two_forwards, |desktop| drop(running(desktop))),
         ("forwards-light", light, |desktop| {
             running(desktop);
