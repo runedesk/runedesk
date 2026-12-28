@@ -431,9 +431,11 @@ impl Panes {
         let closes = if is_narrow {
             egui::CentralPanel::default().frame(frame).show(ui, content).inner
         } else {
+            // The terminal keeps a part of the room, also beside the sidebar.
+            let widest = (ui.available_width() - 240.0).clamp(260.0, 560.0);
             let drawer = egui::Panel::right("drawer")
                 .default_size(320.0)
-                .size_range(260.0..=560.0)
+                .size_range(260.0..=widest)
                 .resizable(true)
                 .frame(frame);
             drawer.show(ui, content).inner
@@ -605,7 +607,8 @@ impl Pane {
     ) -> Option<Change> {
         let Target { tab, terminal } = target;
         let keyboard = in_front && !scene.dialog;
-        let searching = self.find.as_ref().is_some_and(|find| find.had_keyboard);
+        let finding = self.find.as_ref().is_some_and(|find| find.had_keyboard);
+        let searching = finding || scene.on_sidebar;
         if keyboard
             && !searching
             && tab.state.can_retry()
@@ -629,7 +632,7 @@ impl Pane {
             }
         }
         if self.find.is_some() {
-            self.find_bar(ui, target, keyboard && searching);
+            self.find_bar(ui, target, keyboard && finding);
         }
         if ui.input(|input| input.pointer.any_pressed())
             && !in_front

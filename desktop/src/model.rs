@@ -606,6 +606,9 @@ pub struct Settings {
     /// Whether the list of sessions has folders. Otherwise it shows all sessions at once.
     #[serde(default = "yes")]
     pub show_folders: bool,
+    /// Whether the saved sessions are beside an open one too.
+    #[serde(default)]
+    pub show_sidebar: bool,
 }
 
 /// The font that comes with RuneDesk. A terminal has it unless someone chose another.
@@ -633,6 +636,7 @@ impl Default for Settings {
             declined_claude: Default::default(),
             look_for_updates: true,
             show_folders: true,
+            show_sidebar: false,
         }
     }
 }
@@ -806,6 +810,15 @@ mod tests {
         let settings: Settings = serde_json::from_value(old).unwrap();
         assert!(settings.show_statistics && !settings.show_usage);
         assert!(settings.declined_claude.is_empty());
+    }
+
+    #[test]
+    fn an_older_library_opens_without_a_sidebar() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("show_sidebar").unwrap();
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert!(!settings.show_sidebar);
     }
 
     #[test]

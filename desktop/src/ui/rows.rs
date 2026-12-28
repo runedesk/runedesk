@@ -40,7 +40,7 @@ impl Columns {
         let menu = part(row.right() - MENU - 4.0, row.right() - 4.0);
         let end = menu.left() - GAP;
         if row.width() < NARROW {
-            let (upper, lower) = row.shrink2(vec2(0.0, 3.0)).split_top_bottom_at_fraction(0.5);
+            let (upper, lower) = two_lines(row);
             let across = |half: Rect, left: f32, right: f32| {
                 Rect::from_x_y_ranges(left..=right.max(left), half.y_range())
             };
@@ -64,6 +64,24 @@ impl Columns {
         let target = part(protocol.right() + GAP, target_end);
         Self { star, name, protocol, target, status: with_status.then_some(status), menu }
     }
+}
+
+/// The two lines of a row that has little room.
+pub fn two_lines(row: Rect) -> (Rect, Rect) {
+    row.shrink2(vec2(0.0, 3.0)).split_top_bottom_at_fraction(0.5)
+}
+
+/// What a screen reader says about a session.
+pub fn session_text(fields: &SessionFields, status: &str) -> String {
+    let target = fields.target();
+    let parts = [fields.name.as_str(), fields.protocol.as_str(), &target, status];
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// The same about a folder.
+pub fn folder_text(folder: &Folder, sessions: usize) -> String {
+    let state = if folder.is_open { "open" } else { "closed" };
+    format!("{}, folder, {}, {state}", folder.name, widgets::count(sessions, "session"))
 }
 
 /// Paints a session and, if the target leaves room for it, its status. One that is below

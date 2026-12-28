@@ -15,6 +15,10 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - A search, a filter or **Recently used** shows one list of sessions without folders, and then nothing can be dragged.
 - **The + behind the last tab** opens the same search as Ctrl+K from any screen. A terminal on this computer is its first line, so + and Enter open one.
 - **The right mouse button on a tab** offers Rename, Duplicate, Detach and Close. A phone has no Detach. A double click renames too. The name is of that one tab, is not saved, and goes when the tab closes. A copy opens right behind its tab, with a connection of its own and a number in its name. The search has Duplicate too.
+- **Show your sessions in a sidebar**, under Appearance in the settings, puts them on the left of an open session, as in RuneDesk 0.1. It is off to begin with, also after an import, because the tabs and Ctrl+K lead to every session without taking any room.
+- One click in the sidebar goes to a session or opens it. If the session has failed or ended, it connects again, as from the list. If it has several tabs that are equally alive, the one in front stays there. The folders are those of the list, so one that is closed here is closed there too. The dot shows the state of an open session.
+- The search in the sidebar finds sessions and no commands. Enter opens the one that stands out and brings the whole list back. Escape empties the search and then returns the keyboard to the session. Until then the session hears of no key, and a question from its server does not take the keyboard away.
+- The sidebar is only in the main window. It gives way in full screen, and in a window that is less than 800 points wide: a terminal with its files open would be too small there. For the same reason, neither the sidebar nor the drawer can get so wide that nothing is left between them.
 - Messages wait while a menu is open, because they would cover it.
 - Only a connection that opened counts as used. A failed one does not move anything.
 - Deleting a session leaves its open tab alone. The question before it says so.

@@ -333,14 +333,16 @@ impl Workspace {
     }
 
     fn most_alive(&self, matches: impl Fn(&Tab) -> bool) -> Option<&Tab> {
-        // Of two that are equal, the first.
-        self.tabs.iter().rev().filter(|tab| matches(tab)).max_by_key(|tab| match tab.state {
+        let life = |tab: &Tab| match tab.state {
             TabState::Waiting(_) => 4,
             TabState::Open => 3,
             TabState::Connecting => 2,
             TabState::Failed(_) => 1,
             TabState::Ended(_) => 0,
-        })
+        };
+        // Of two that are equal, the one in front, or else the first.
+        let tabs = self.tabs.iter().rev().filter(|tab| matches(tab));
+        tabs.max_by_key(|tab| (life(tab), self.focused == Some(tab.id)))
     }
 
     /// Opens a profile, or brings its existing tab to the front.
@@ -577,7 +579,7 @@ mod tests {
         };
         let order = [Ended(None), Failed(String::new()), Connecting, Open, waiting()];
         for (index, livelier) in order.iter().enumerate() {
-            for other in &order[..=index] {
+            for other in &order[..index] {
                 for (left_state, right_state) in [(livelier, other), (other, livelier)] {
                     let mut workspace = Workspace::default();
                     let (left, first) = open(&mut workspace, "a");
@@ -700,6 +702,17 @@ mod tests {
         let id = SessionId::from("a");
         assert_eq!(workspace.tab_for(&id).map(|tab| tab.id), Some(right));
         assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(right));
+    }
+
+    #[test]
+    fn of_two_tabs_as_alive_the_one_in_front_stays_there() {
+        let mut workspace = Workspace::default();
+        let (first, _) = open(&mut workspace, "a");
+        let second = workspace.duplicate(first).unwrap();
+        assert_eq!(focused(&workspace), Some(second));
+        assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(second));
+        workspace.show_sessions();
+        assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(first));
     }
 
     #[test]

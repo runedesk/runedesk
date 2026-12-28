@@ -518,6 +518,7 @@ impl Preferences {
             show_usage: defaults.show_usage,
             declined_claude: defaults.declined_claude,
             show_folders: defaults.show_folders,
+            show_sidebar: defaults.show_sidebar,
             look_for_updates: defaults.look_for_updates,
         };
         (settings, self.reset)

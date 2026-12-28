@@ -13,8 +13,10 @@ use super::folders::FolderDialog;
 use super::icons::Icon;
 use super::keys::{self, Command, Place};
 use super::palette::{self, Entry};
-use super::rows::{Rows, paint_folder, paint_session, status_color, status_text};
-use super::widgets::{self, count};
+use super::rows::{
+    Rows, folder_text, paint_folder, paint_session, session_text, status_color, status_text,
+};
+use super::widgets;
 use super::{Action, Scene, settings};
 use crate::librarian::Request;
 use crate::model::{
@@ -103,26 +105,12 @@ impl Sessions {
         self.scroll_to_selected = true;
     }
 
-    /// What the list shows. Folders come first, and then the sessions without one.
     fn entries(&self, scene: &Scene) -> Vec<Entry> {
-        if !self.shows_all() {
-            return palette::entries(scene, &self.filter, &self.query);
+        if self.shows_all() {
+            everything(scene.library)
+        } else {
+            palette::entries(scene, &self.filter, &self.query)
         }
-        let library = scene.library;
-        let entry = |session: &Session| Entry::Session(session.id.clone());
-        if !library.settings.show_folders {
-            return library.sessions.iter().map(entry).collect();
-        }
-        let sessions_in = |folder| library.sessions_in(folder).map(entry);
-        let mut entries = Vec::new();
-        for folder in &library.folders {
-            entries.push(Entry::Folder(folder.name.clone()));
-            if folder.is_open {
-                entries.extend(sessions_in(Some(folder.name.as_str())));
-            }
-        }
-        entries.extend(sessions_in(None));
-        entries
     }
 
     fn selected_session(&self) -> Option<SessionId> {
@@ -464,10 +452,7 @@ impl Sessions {
             (None, None) => (String::new(), theme.muted_foreground),
         };
         let fields = &session.fields;
-        let mut about = vec![fields.name.as_str(), fields.protocol.as_str()];
-        let target = fields.target();
-        about.extend([target.as_str(), status.as_str()].into_iter().filter(|it| !it.is_empty()));
-        widgets::describe_row(&row, Some(list_id()), selected, &about.join(", "));
+        widgets::describe_row(&row, Some(list_id()), selected, &session_text(fields, &status));
         widgets::row_background(ui, rect.shrink(1.0), selected, row.hovered(), list.has_focus());
 
         if row.clicked() || row.secondary_clicked() {
@@ -516,9 +501,7 @@ impl Sessions {
         }
         let selected = self.selected.as_ref() == Some(&entry);
         let sessions = scene.library.sessions_in(Some(name)).count();
-        let state = if folder.is_open { "open" } else { "closed" };
-        let about = format!("{name}, folder, {}, {state}", count(sessions, "session"));
-        widgets::describe_row(&row, Some(list_id()), selected, &about);
+        widgets::describe_row(&row, Some(list_id()), selected, &folder_text(folder, sessions));
         widgets::row_background(ui, rect.shrink(1.0), selected, row.hovered(), list.has_focus());
         let menu = paint_folder(ui, rect, folder, sessions);
         let more = row_button(ui, menu, Icon::More, "More actions", ("folder", name), false);
@@ -825,6 +808,25 @@ impl Sessions {
             }
         });
     }
+}
+
+/// What there is while nothing narrows it. Folders come first, and then the sessions
+/// without one.
+pub fn everything(library: &Library) -> Vec<Entry> {
+    let entry = |session: &Session| Entry::Session(session.id.clone());
+    if !library.settings.show_folders {
+        return library.sessions.iter().map(entry).collect();
+    }
+    let sessions_in = |folder| library.sessions_in(folder).map(entry);
+    let mut entries = Vec::new();
+    for folder in &library.folders {
+        entries.push(Entry::Folder(folder.name.clone()));
+        if folder.is_open {
+            entries.extend(sessions_in(Some(folder.name.as_str())));
+        }
+    }
+    entries.extend(sessions_in(None));
+    entries
 }
 
 fn menu_id() -> Id {

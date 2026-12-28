@@ -14,7 +14,7 @@ RuneDesk is written in Rust and is open source, under the [Apache License 2.0](L
 - **Remote desktops** with text and pictures on the clipboard, sound, and one shared folder, each only if the session says so.
 - **Separate windows** on Windows, Linux and macOS. Drag a tab out to see sessions side by side. Close its window to put the tab back.
 - **Jump hosts** for all three: a session can connect through another saved SSH session.
-- **Folders** for sessions, in any order, or one list of all of them.
+- **Folders** for sessions, in any order, or one list of all of them. A sidebar can keep them beside an open session: turn it on in the settings, under Appearance.
 - **Saved passwords and keys**, protected by Windows, by the Secret Service on Linux, or by the keychain of a Mac.
 - **A lock** for the whole app, for people who want one. Windows Hello, polkit, Touch ID, a passkey or a security key opens it.
 - **Import** from RuneDesk 0.1, from an SSH config and from `known_hosts`, always with a look at the result first.

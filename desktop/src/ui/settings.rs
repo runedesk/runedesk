@@ -225,6 +225,11 @@ fn appearance(ui: &mut Ui, settings: &mut Settings) {
         &mut settings.accent,
         Accent::ALL.iter().map(|it| (*it, accent(it))),
     );
+    widgets::explained(
+        ui,
+        Toggle::new(&mut settings.show_sidebar, "Show your sessions in a sidebar"),
+        "On the left of an open session, if there is room. One click goes to another one.",
+    );
 }
 
 fn terminal(ui: &mut Ui, settings: &mut Settings, fonts: &Fonts) {

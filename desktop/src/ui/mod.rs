@@ -25,6 +25,7 @@ mod rows;
 mod secret_field;
 mod sessions;
 mod settings;
+mod sidebar;
 mod startup;
 mod statistics;
 mod strip;
@@ -89,6 +90,7 @@ use pane::Panes;
 use passkey::{Answer, PasskeyDialog, Task, Work};
 use sessions::Sessions;
 use settings::SettingsPage;
+use sidebar::Sidebar;
 use startup::Welcome;
 use strip::TabName;
 pub use updates::News;
@@ -241,6 +243,8 @@ struct Scene<'a> {
     is_narrow: bool,
     /// Whether a dialog or a tab being dragged has the keyboard.
     dialog: bool,
+    /// Whether the search in the sidebar has the keyboard.
+    on_sidebar: bool,
     /// Whether a remote desktop has the keyboard after this pass.
     on_desktop: bool,
     now: Millis,
@@ -458,6 +462,7 @@ impl Core {
             is_phone: self.is_phone,
             is_narrow: self.is_narrow,
             dialog: false,
+            on_sidebar: false,
             on_desktop: false,
             now: now.millis,
             instant: now.instant,
@@ -796,6 +801,7 @@ struct Screens {
     logins: Logins,
     settings: SettingsPage,
     panes: Panes,
+    sidebar: Sidebar,
     palette: Option<Palette>,
     hosts: Option<HostImport>,
     passkey: Option<PasskeyDialog>,
@@ -887,6 +893,7 @@ impl Screens {
         strip::show(ui, scene);
         self.panes.tidy(ui.ctx(), scene);
         if scene.front().is_some() {
+            self.sidebar.show(ui, scene);
             let frame = egui::Frame::new().fill(ui.visuals().panel_fill);
             egui::CentralPanel::default().frame(frame).show(ui, |ui| self.panes.show(ui, scene));
         } else {

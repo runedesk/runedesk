@@ -226,6 +226,7 @@ fn sessions_of_every_protocol_survive_import_and_restart() {
             show_usage: false,
             declined_claude: Default::default(),
             show_folders: true,
+            show_sidebar: false,
             look_for_updates: true,
         },
         known_hosts: Vec::new(),
