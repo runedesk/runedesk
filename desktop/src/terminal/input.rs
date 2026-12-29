@@ -160,7 +160,14 @@ pub fn mouse(
         Mouse::WheelDown => 65,
     };
     code += 4 * u8::from(modifiers.shift) + 8 * u8::from(modifiers.alt);
-    code += 16 * u8::from(modifiers.ctrl);
+    // Ctrl sends the right button to the program. It is not part of the click.
+    let right = matches!(
+        event,
+        Mouse::Press(Button::Right)
+            | Mouse::Release(Button::Right)
+            | Mouse::Move(Some(Button::Right))
+    );
+    code += 16 * u8::from(modifiers.ctrl && !right);
     let (column, line) = (column + 1, line + 1);
     if sgr {
         let end = if matches!(event, Mouse::Release(_)) { 'm' } else { 'M' };
@@ -238,11 +245,25 @@ mod tests {
         assert_eq!(send(press, clicks), Some(vec![0x1b, b'[', b'M', 32, 37, 42]));
         assert_eq!(send(press, clicks | TermMode::SGR_MOUSE).unwrap(), b"\x1b[<0;5;10M");
         let release = Mouse::Release(Button::Right);
+        assert_eq!(send(release, TermMode::SGR_MOUSE), None);
         assert_eq!(send(release, clicks | TermMode::SGR_MOUSE).unwrap(), b"\x1b[<2;5;10m");
         assert_eq!(send(Mouse::Move(None), clicks), None);
         assert_eq!(send(Mouse::Move(Some(Button::Left)), TermMode::MOUSE_DRAG).unwrap()[3], 64);
         assert_eq!(mouse(press, 300, 0, Modifiers::NONE, clicks), None, "out of the old range");
         assert_eq!(send(Mouse::WheelUp, clicks | TermMode::SGR_MOUSE).unwrap(), b"\x1b[<64;5;10M");
+    }
+
+    #[test]
+    fn ctrl_passes_on_a_plain_right_button() {
+        let send = |event| {
+            let mode = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+            mouse(event, 0, 0, Modifiers::CTRL, mode).unwrap()
+        };
+        assert_eq!(send(Mouse::Press(Button::Right)), b"\x1b[<2;1;1M");
+        assert_eq!(send(Mouse::Move(Some(Button::Right))), b"\x1b[<34;1;1M");
+        assert_eq!(send(Mouse::Release(Button::Right)), b"\x1b[<2;1;1m");
+        assert_eq!(send(Mouse::Press(Button::Left)), b"\x1b[<16;1;1M");
+        assert_eq!(send(Mouse::Press(Button::Middle)), b"\x1b[<17;1;1M");
     }
 
     #[test]

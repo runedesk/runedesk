@@ -31,8 +31,10 @@ const NOTCH: f32 = 40.0;
 #[derive(Default)]
 pub struct View {
     wheel: Wheel,
-    /// The buttons the remote program knows are down, and the last cell it heard of.
+    /// The buttons the program knows are down.
     held: Vec<Button>,
+    /// Even a program that asks for every move should not hear of this drag.
+    right_here: bool,
     reported: Option<(usize, usize)>,
     /// A click on a link that the program has not heard of. It only does if this turns out
     /// to be a drag.
@@ -343,10 +345,7 @@ impl View {
         let Target { tab, terminal } = target;
         let mode = terminal.lock().mode();
         let modifiers = ui.input(|input| input.modifiers);
-        // Shift takes the mouse back from a program that uses it.
-        let remote = tab.state == TabState::Open
-            && mode.intersects(TermMode::MOUSE_MODE)
-            && !modifiers.shift;
+        let remote = uses_mouse(tab, mode, modifiers);
         self.wheel(ui, scene, target, layout, response, remote);
         let is_dragging = self.selecting || !self.held.is_empty();
         let link = response.hover_pos().filter(|_| !is_dragging).and_then(|at| {
@@ -359,7 +358,7 @@ impl View {
         } else if response.hovered() && !remote {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
-        // Whoever got the button first hears of its release.
+        // A button pressed for the program must never paste on release.
         if remote && !self.selecting || !self.held.is_empty() || self.on_link.is_some() {
             self.report_mouse(ui, scene, target, layout, response, mode);
             return;
@@ -375,14 +374,9 @@ impl View {
                 }
             });
         }
+        self.right_here = ui.input(|input| input.pointer.secondary_down());
         if response.secondary_clicked() {
-            let mut terminal = terminal.lock();
-            if let Some(text) = terminal.selected_text() {
-                terminal.clear_selection();
-                scene.actions.push(Action::Copy(text));
-            } else {
-                scene.actions.push(Action::ReadClipboard(tab.connection));
-            }
+            right_click(scene, target);
         }
     }
 
@@ -573,30 +567,48 @@ impl View {
         let mut sent = Vec::new();
         for event in events {
             let (event, at, modifiers) = match event {
-                Event::PointerButton { pos, button, pressed, modifiers } => {
+                Event::PointerButton { pos, button, pressed: true, modifiers } => {
                     let Some(button) = remote_button(button) else { continue };
-                    if button == Button::Left && self.held.is_empty() {
-                        let click = self.on_link.take();
-                        let at = place(pos);
-                        if pressed && response.contains_pointer() {
-                            let link = terminal.lock().link_at(at.0, at.1);
-                            self.on_link = link.map(|link| LinkClick { link, at, modifiers });
-                        } else if let Some(click) = click {
-                            ui.ctx().open_url(OpenUrl::new_tab(click.link.url));
+                    if !response.contains_pointer() {
+                        continue;
+                    }
+                    if button == Button::Right {
+                        self.right_here = !modifiers.ctrl || !uses_mouse(tab, mode, modifiers);
+                        if self.right_here {
                             continue;
                         }
+                    }
+                    let at = place(pos);
+                    if button == Button::Left && self.held.is_empty() {
+                        let link = terminal.lock().link_at(at.0, at.1);
+                        self.on_link = link.map(|link| LinkClick { link, at, modifiers });
                         if self.on_link.is_some() {
                             continue;
                         }
                     }
-                    let known = self.held.contains(&button);
-                    if pressed && !response.contains_pointer() || !pressed && !known {
+                    self.held.retain(|held| *held != button);
+                    self.held.push(button);
+                    (Mouse::Press(button), at, modifiers)
+                }
+                Event::PointerButton { pos, button, pressed: false, modifiers } => {
+                    let Some(button) = remote_button(button) else { continue };
+                    if button == Button::Right && std::mem::take(&mut self.right_here) {
+                        if response.secondary_clicked() {
+                            right_click(scene, target);
+                        }
                         continue;
                     }
-                    self.held.retain(|held| *held != button);
-                    self.held.extend(pressed.then_some(button));
-                    let event = if pressed { Mouse::Press(button) } else { Mouse::Release(button) };
-                    (event, place(pos), modifiers)
+                    if button == Button::Left
+                        && let Some(click) = self.on_link.take()
+                    {
+                        ui.ctx().open_url(OpenUrl::new_tab(click.link.url));
+                        continue;
+                    }
+                    let Some(index) = self.held.iter().position(|held| *held == button) else {
+                        continue;
+                    };
+                    self.held.remove(index);
+                    (Mouse::Release(button), place(pos), modifiers)
                 }
                 Event::PointerMoved(pos)
                     if response.contains_pointer() || !self.held.is_empty() =>
@@ -613,7 +625,11 @@ impl View {
                         let press = input::mouse(press, from.0, from.1, modifiers, mode);
                         sent.extend(press.unwrap_or_default());
                     }
-                    (Mouse::Move(self.held.last().copied()), at, ui.input(|input| input.modifiers))
+                    let button = self.held.last().copied();
+                    if button.is_none() && self.right_here {
+                        continue;
+                    }
+                    (Mouse::Move(button), at, ui.input(|input| input.modifiers))
                 }
                 _ => continue,
             };
@@ -703,6 +719,21 @@ fn whole_steps(collected: &mut f32, more: f32) -> i32 {
     let steps = collected.trunc();
     *collected -= steps;
     steps as i32
+}
+
+/// Shift takes the mouse back from a program that uses it.
+fn uses_mouse(tab: &Tab, mode: TermMode, modifiers: Modifiers) -> bool {
+    tab.state == TabState::Open && mode.intersects(TermMode::MOUSE_MODE) && !modifiers.shift
+}
+
+fn right_click(scene: &mut Scene, Target { tab, terminal }: Target) {
+    let mut terminal = terminal.lock();
+    if let Some(text) = terminal.selected_text() {
+        terminal.clear_selection();
+        scene.actions.push(Action::Copy(text));
+    } else {
+        scene.actions.push(Action::ReadClipboard(tab.connection));
+    }
 }
 
 fn remote_button(button: PointerButton) -> Option<Button> {

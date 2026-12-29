@@ -1124,6 +1124,91 @@ fn every_usual_way_to_copy_and_paste_works() {
 }
 
 #[test]
+fn the_right_button_pastes_even_in_a_program_that_uses_the_mouse() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    desktop.print(&connect, "\x1b[?1002h\x1b[?1006h\x1b[?2004h");
+    desktop.inputs(&connect);
+    desktop.window.get_by_role(egui::Role::Terminal).click_secondary();
+    let read = desktop.reads_clipboard("first\nsecond");
+    assert_eq!(desktop.typed(&connect), "", "the program hears nothing of the click");
+    assert!(read && desktop.shows("Paste 2 lines into web-a?"));
+    desktop.click("Paste");
+    assert_eq!(desktop.typed(&connect), "\x1b[200~first\rsecond\x1b[201~");
+}
+
+fn right_button(pos: egui::Pos2, pressed: bool, modifiers: Modifiers) -> Input_ {
+    Input_::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers }
+}
+
+#[test]
+fn the_right_button_stays_where_it_was_pressed() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+    let at = pane.left_top() + vec2(14.0, 16.0);
+    desktop.inputs(&connect);
+
+    // Change the mode between two frames, while this still counts as a click.
+    desktop.window.event(right_button(at, true, CTRL));
+    desktop.window.step();
+    connect.terminal.lock().feed(b"\x1b[?1000h\x1b[?1006h");
+    desktop.window.event(right_button(at, false, CTRL));
+    assert!(desktop.reads_clipboard("local"));
+    assert_eq!(desktop.typed(&connect), "local");
+
+    // Letting go of Ctrl does not take the button back.
+    desktop.window.event(right_button(at, true, CTRL));
+    desktop.window.event(right_button(at, false, Modifiers::NONE));
+    assert!(!desktop.reads_clipboard("local"));
+    assert_eq!(desktop.typed(&connect), "\x1b[<2;1;1M\x1b[<2;1;1m");
+
+    desktop.window.event(right_button(at, true, CTRL));
+    desktop.window.step();
+    assert_eq!(desktop.typed(&connect), "\x1b[<2;1;1M");
+    connect.terminal.lock().feed(b"\x1b[?1000l\x1b[?1006l");
+    desktop.window.event(right_button(at, false, Modifiers::NONE));
+    assert!(!desktop.reads_clipboard("local"));
+    assert_eq!(desktop.typed(&connect), "", "the shell would take the release for typed text");
+}
+
+#[test]
+fn a_drag_with_the_right_button_stays_here_even_in_mouse_motion_mode() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    desktop.print(&connect, "\x1b[?1003h\x1b[?1006h");
+    let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+    let from = pane.left_top() + vec2(14.0, 16.0);
+    desktop.window.hover_at(from);
+    desktop.window.run_ok();
+    assert_eq!(desktop.typed(&connect), "\x1b[<35;1;1M");
+
+    desktop.window.event(right_button(from, true, Modifiers::NONE));
+    desktop.window.hover_at(pane.center());
+    desktop.window.event(right_button(pane.center(), false, CTRL));
+    assert!(!desktop.reads_clipboard("local"));
+    assert_eq!(desktop.typed(&connect), "");
+}
+
+#[test]
+fn on_a_mac_ctrl_with_the_left_button_is_still_a_left_click() {
+    let mut desktop = Desktop::new(Options { os: OperatingSystem::Mac, ..shared() });
+    let connect = desktop.open("web-a");
+    desktop.print(&connect, "\x1b[?1000h\x1b[?1006h");
+    desktop.inputs(&connect);
+    let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+    let pos = pane.left_top() + vec2(14.0, 16.0);
+    let modifiers = Modifiers::CTRL;
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        for pressed in [true, false] {
+            desktop.window.event(Input_::PointerButton { pos, button, pressed, modifiers });
+        }
+    }
+    assert!(!desktop.reads_clipboard("local"));
+    assert_eq!(desktop.typed(&connect), "\x1b[<16;1;1M\x1b[<16;1;1m\x1b[<2;1;1M\x1b[<2;1;1m");
+}
+
+#[test]
 fn a_program_that_uses_the_mouse_gets_it_unless_shift_is_down() {
     let mut desktop = Desktop::new(shared());
     let connect = desktop.open("web-a");
@@ -1135,6 +1220,14 @@ fn a_program_that_uses_the_mouse_gets_it_unless_shift_is_down() {
     desktop.window.drop_at(at);
     desktop.window.run_ok();
     assert_eq!(desktop.typed(&connect), "\x1b[<0;1;1M\x1b[<0;1;1m");
+
+    desktop.window.drag_at(at);
+    desktop.window.step();
+    assert_eq!(desktop.typed(&connect), "\x1b[<0;1;1M");
+    connect.terminal.lock().feed(b"\x1b[?1000l");
+    desktop.window.drop_at(at);
+    assert!(!desktop.reads_clipboard("local"));
+    assert_eq!(desktop.typed(&connect), "", "the program stopped asking for the mouse");
 }
 
 #[test]
@@ -1616,20 +1709,29 @@ fn a_program_hears_of_each_button_and_of_one_step_for_a_notch() {
     let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
     let cell = desktop.cell(&connect);
     let at = |column: f32| pane.left_top() + vec2(12.0 + column * cell.x, 16.0);
+    let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
     let button = |pos, button, pressed| Input_::PointerButton {
         pos,
         button,
         pressed,
-        modifiers: Modifiers::NONE,
+        modifiers: if button == right { CTRL } else { Modifiers::NONE },
     };
-    let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
     desktop.window.hover_at(at(0.5));
     for (which, pressed) in [(left, true), (right, true), (right, false), (left, false)] {
         desktop.window.event(button(at(0.5), which, pressed));
     }
-    desktop.window.run_ok();
+    assert!(!desktop.reads_clipboard("local"));
     let expected = "\x1b[<0;1;1M\x1b[<2;1;1M\x1b[<2;1;1m\x1b[<0;1;1m";
     assert_eq!(desktop.typed(&connect), expected);
+
+    // Ctrl comes too late. The left button still belongs to the program.
+    desktop.window.event(button(at(0.5), left, true));
+    desktop.window.event(right_button(at(0.5), true, Modifiers::NONE));
+    desktop.window.event(right_button(at(0.5), false, CTRL));
+    assert!(desktop.reads_clipboard("local"));
+    desktop.window.event(button(at(0.5), left, false));
+    desktop.window.run_ok();
+    assert_eq!(desktop.typed(&connect), "\x1b[<0;1;1Mlocal\x1b[<0;1;1m");
 
     desktop.window.event(Input_::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
@@ -1653,7 +1755,14 @@ fn a_program_hears_of_each_button_and_of_one_step_for_a_notch() {
     desktop.window.run_ok();
     let selected = connect.terminal.lock().selected_text();
     assert_eq!(selected.as_deref(), Some("alpha"), "no button is down any more");
-    assert_eq!(desktop.typed(&connect), "");
+    desktop.hold(Modifiers::NONE);
+    desktop.window.get_by_role(egui::Role::Terminal).click_secondary();
+    assert_eq!(desktop.copied().as_deref(), Some("alpha"));
+    assert_eq!(connect.terminal.lock().selected_text(), None);
+    desktop.window.event(right_button(at(0.5), true, CTRL_SHIFT));
+    desktop.window.event(right_button(at(0.5), false, CTRL));
+    assert!(desktop.reads_clipboard("shift"));
+    assert_eq!(desktop.typed(&connect), "shift");
 }
 
 #[test]
