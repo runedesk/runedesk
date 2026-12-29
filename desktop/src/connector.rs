@@ -3,12 +3,14 @@
 use std::sync::Arc;
 
 use crate::librarian::Desk;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub use crate::local::LocalPaths;
 use crate::model::Protocol;
 use crate::platform::keyboard;
 use crate::platform::security_key::Sign;
 use crate::runtime::{Connector, Progress};
 use crate::workspace::ConnectionId;
-use crate::{crash, local, rdp, ssh};
+use crate::{crash, rdp, ssh};
 
 const CRASHED: &str =
     "RuneDesk had an internal error in this session. Your other sessions are not affected.";
@@ -18,9 +20,12 @@ const CRASHED: &str =
 pub fn connector(
     desk: Desk,
     sign: Sign,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))] paths: LocalPaths,
     report: impl Fn(ConnectionId, Progress) + Send + Sync + 'static,
 ) -> Connector {
     let report = Arc::new(report);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let local = crate::local::Computer::new(paths);
     Box::new(move |connect, inbox| {
         let (report, connection) = (report.clone(), connect.connection);
         let report = move |progress| report(connection, progress);
@@ -28,8 +33,16 @@ pub fn connector(
         let service = match connect.target.session.fields.protocol {
             Protocol::Ssh => ssh::Service::Shell,
             Protocol::Sftp => ssh::Service::Files,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Protocol::Local => {
-                return tokio::spawn(watch(local::run(connect, inbox, report), crashed));
+                let work = crate::local::run(connect, inbox, local.clone(), report);
+                return tokio::spawn(watch(work, crashed));
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Protocol::Local => {
+                return tokio::spawn(async move {
+                    report(Progress::Failed("This device has no local terminal.".into()));
+                });
             }
             Protocol::Rdp => {
                 let layout = keyboard::layout();

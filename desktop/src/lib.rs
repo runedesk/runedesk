@@ -8,6 +8,7 @@ pub mod files;
 pub mod forward;
 pub mod identity;
 pub mod librarian;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod local;
 pub mod metrics;
 pub mod model;
@@ -25,6 +26,7 @@ pub mod terminal;
 pub mod trust;
 pub mod ui;
 pub mod updates;
+mod usage;
 pub mod vault;
 mod working_directory;
 pub mod workspace;

@@ -5,6 +5,8 @@
 // Every test file uses a part of this.
 #![allow(dead_code)]
 
+pub mod statistics;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -978,9 +980,14 @@ impl Parts {
         };
         let connector: Connector = if real {
             let mailbox = mailbox.clone();
-            connector(desk.clone(), security_keys.sign.clone(), move |connection, progress| {
-                mailbox.send(Event::Connection(connection, progress));
-            })
+            connector(
+                desk.clone(),
+                security_keys.sign.clone(),
+                runedesk::connector::LocalPaths::new(Some(home.clone())),
+                move |connection, progress| {
+                    mailbox.send(Event::Connection(connection, progress));
+                },
+            )
         } else {
             Box::new(record)
         };

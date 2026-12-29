@@ -1,16 +1,19 @@
-//! How busy a server is: what its numbers mean, and the last minutes of them.
+//! How busy a computer is: what its numbers mean, and the last minutes of them.
 
 pub mod limits;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) mod local;
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+pub(crate) const PACE: Duration = Duration::from_secs(1);
 /// How many samples are kept. There is one a second.
 pub const KEPT: usize = 300;
 /// The longest line that can mean something. Anything longer is skipped.
 const LINE_LIMIT: usize = 1024;
 
-/// What a connection says about its server.
+/// What a terminal says about the computer it runs on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Report {
     /// What it runs, as `uname -sr` says it.
@@ -23,13 +26,13 @@ pub enum Report {
     Unavailable(String),
 }
 
-/// A server at one moment. What it could not say is missing.
+/// A computer at one moment. What it could not say is missing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sample {
     /// How much of the time since the last sample it was busy, from 0 to 1.
     pub cpu: Option<f32>,
     pub memory: Option<Usage>,
-    /// The file system that holds `/`.
+    /// The file system that holds Windows or `/`.
     pub disk: Option<Usage>,
     /// Bytes per second in both directions together, without loopback.
     pub network: Option<f64>,
@@ -209,8 +212,6 @@ pub fn uptime(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     fn samples(reader: &mut Reader, text: &str) -> Vec<Sample> {

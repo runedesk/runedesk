@@ -5,15 +5,14 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use super::{
-    Check, Checks, Claude, INITIALIZE, Instant, READ, account, cached, script, setup, windows,
-};
+use super::{Check, Checks, Claude, INITIALIZE, Instant, READ, account, cached, script, windows};
+use crate::usage::setup;
 
 #[test]
 fn only_claude_gets_an_extra_look_each_minute_for_at_most_an_hour() {
     let start = Instant::now();
     let at = |minutes| start + Checks::MINUTE * minutes;
-    let mut checks = Checks { both: start, waiting: None };
+    let mut checks = Checks::new(start);
     assert_eq!(checks.start(start), Check::Both);
     checks.changed(true, start);
     for minute in 1..=60 {
@@ -29,7 +28,7 @@ fn only_claude_gets_an_extra_look_each_minute_for_at_most_an_hour() {
 fn extra_looks_end_at_the_first_current_limit_or_on_removal() {
     let start = Instant::now();
     let at = |minutes| start + Checks::MINUTE * minutes;
-    let mut checks = Checks { both: at(5), waiting: None };
+    let mut checks = Checks::new(at(5));
     checks.changed(true, at(1));
     assert_eq!(checks.next(), at(2));
     checks.start(at(2));

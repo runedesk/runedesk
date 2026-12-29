@@ -12,6 +12,7 @@ use fastframe_ui::{Button, Dialog, tokens};
 use super::{Measure, RING, ring};
 use crate::metrics::Sample;
 use crate::metrics::limits::{Account, Claude, INTERVAL, Limit, Limits, Order, Reading};
+use crate::model::{Protocol, SessionId, THIS_COMPUTER};
 use crate::runtime::Input;
 use crate::ui::{Action, Scene, settings, widgets};
 use crate::workspace::{ConnectionId, Tab};
@@ -57,6 +58,14 @@ fn signed_in(account: &Account) -> String {
     line
 }
 
+fn setup_id(tab: &Tab) -> SessionId {
+    if tab.session.fields.protocol == Protocol::Local {
+        THIS_COMPUTER.into()
+    } else {
+        tab.session.id.clone()
+    }
+}
+
 impl Bar {
     pub(super) fn show(&mut self, scene: &mut Scene, tab: &Tab, wanted: bool) {
         if wanted && !self.watching {
@@ -98,7 +107,7 @@ impl Bar {
         let settings = &scene.library.settings;
         let claude = match self.reading.claude {
             Claude::Installed(limits) => Some(limits.current(now)),
-            Claude::Available if !settings.declined_claude.contains(&tab.session.id) => {
+            Claude::Available if !settings.declined_claude.contains(&setup_id(tab)) => {
                 Some(Limits::default())
             }
             _ => None,
@@ -156,6 +165,7 @@ impl Bar {
                 .and_then(|gauge| gauge.window(ctx, scene));
             return;
         }
+        let local = tab.session.fields.protocol == Protocol::Local;
         let install = matches!(page, Page::Install);
         let (title, yes) = if install {
             ("Set up Claude Code usage?", "Set up")
@@ -172,23 +182,28 @@ impl Bar {
             if install && let Some(account) = &self.reading.claude_account {
                 ui.add(Label::new(signed_in(account)).wrap());
             }
-            ui.label(format!("On {} for this SSH account, in ~/.claude", tab.session.fields.host));
+            if local {
+                ui.label("On this computer, in your ~/.claude folder");
+            } else {
+                ui.label(format!("On {} for this SSH account, in ~/.claude", tab.session.fields.host));
+            }
             if install {
                 ui.label(PLANS);
                 ui.label("RuneDesk writes runedesk-usage.sh and sets statusLine in settings.json to run it. It creates the folder and settings file if needed.");
                 ui.label("The script keeps a copy of the old status line. It passes the same input to the old command and shows its output.");
                 ui.label("After an answer it saves only percentages, reset times and the time of the reading in runedesk-usage. Only this account can read it.");
                 ui.label("Open Claude in the bar to undo this. Turning off the bar stops checks but leaves these files in place.");
-                decline = ui.add(Button::ghost("Don't ask again for this session")).clicked();
+                let choice = if local { "Don't ask again on this computer" } else { "Don't ask again for this session" };
+                decline = ui.add(Button::ghost(choice)).clicked();
             } else {
                 ui.label("RuneDesk restores the old statusLine in settings.json, or removes the one it added. If you replaced it, your new status line stays. RuneDesk deletes its own runedesk-usage.sh and runedesk-usage.");
             }
         });
         if decline {
             let mut settings = scene.library.settings.clone();
-            settings.declined_claude.insert(tab.session.id.clone());
+            settings.declined_claude.insert(setup_id(tab));
             settings::change(scene, settings);
-        } else if agree && !tab.session.fields.offers_files() {
+        } else if agree && !local && !tab.session.fields.offers_files() {
             self.problem = Some("SFTP is off for this session. RuneDesk needs it to change the Claude Code status line.".into());
         } else if agree {
             self.waiting = true;

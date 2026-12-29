@@ -6,9 +6,13 @@ use crate::platform::paths;
 
 /// A path on this computer. The drive may not be there until the session opens.
 pub fn local(name: &str) -> Result<PathBuf, &'static str> {
+    in_home(name, paths::home().as_deref())
+}
+
+pub fn in_home(name: &str, home: Option<&Path>) -> Result<PathBuf, &'static str> {
     let path = Path::new(name);
     let folder = match path.strip_prefix("~") {
-        Ok(rest) => paths::home().ok_or("Could not find the home folder.")?.join(rest),
+        Ok(rest) => home.ok_or("Could not find the home folder.")?.join(rest),
         Err(_) => path.to_owned(),
     };
     if !folder.is_absolute() {

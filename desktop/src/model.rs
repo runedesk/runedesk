@@ -354,6 +354,8 @@ pub struct Session {
     pub missing_credential: Option<CredentialId>,
 }
 
+pub(crate) const THIS_COMPUTER: &str = "this-computer";
+
 /// What a terminal on this computer is called that nobody saved as a session.
 pub const LOCAL_TERMINAL: &str = "Local terminal";
 
@@ -364,7 +366,7 @@ impl Session {
         fields.name = LOCAL_TERMINAL.to_owned();
         fields.protocol = Protocol::Local;
         Self {
-            id: "this-computer".into(),
+            id: THIS_COMPUTER.into(),
             fields,
             forwards: Vec::new(),
             last_used_at: None,
@@ -607,12 +609,12 @@ pub struct Settings {
     pub terminal_font_size: f32,
     pub copy_on_select: bool,
     pub paste_newline_confirm: bool,
-    /// Whether servers are asked how busy they are while someone looks at them.
+    /// Whether to measure how busy a computer is while someone looks at them.
     #[serde(default = "yes")]
     pub show_statistics: bool,
     #[serde(default)]
     pub show_usage: bool,
-    /// Saved sessions where nobody wants the offer to set up Claude Code again.
+    /// Sessions or this computer where nobody wants the offer to set up Claude Code again.
     #[serde(default)]
     pub declined_claude: std::collections::BTreeSet<SessionId>,
     /// Whether RuneDesk asks GitHub for new versions by itself, and downloads them.

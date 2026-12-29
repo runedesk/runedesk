@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use egui::{Key, Modifiers, Role, Vec2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
+use harness::statistics::{sample, with_usage};
 use harness::{CTRL, Desktop, Options, Scene};
 use runedesk::forward::{Order, State};
 use runedesk::metrics::limits::{Account, Claude, Limit, Limits, Order as UsageOrder, Reading};
-use runedesk::metrics::{Report, Sample, Usage};
+use runedesk::metrics::{Report, Sample};
 use runedesk::model::{ForwardDirection, ForwardId, ForwardRule, SessionId, Theme};
 use runedesk::platform::paths::AppPaths;
 use runedesk::runtime::{Connect, Input, Progress};
@@ -687,18 +688,6 @@ fn a_bar_below_the_terminal_says_how_busy_the_server_is() {
     assert!(bar.top() >= terminal.bottom(), "{bar} is not below {terminal}");
 }
 
-fn with_usage() -> Options {
-    Options {
-        size: Vec2::new(1440.0, 900.0),
-        prepare: Box::new(|store| {
-            let mut settings = store.load().unwrap().settings;
-            settings.show_usage = true;
-            store.save_settings(&settings).unwrap();
-        }),
-        ..Options::default()
-    }
-}
-
 fn hover_gauge(desktop: &mut Desktop, name: &str) {
     let point = desktop.window.get_by_label(name).rect().center();
     desktop.window.hover_at(point);
@@ -912,6 +901,42 @@ fn only_an_agreement_changes_the_status_line_in_either_direction() {
     assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Remove]);
     shell.sends(&mut desktop, Report::Claude(Ok(false)));
     assert!(desktop.shows("Set up Claude"));
+}
+
+#[test]
+fn the_local_bar_needs_no_file_channel_to_set_up_or_remove_claude() {
+    let mut desktop = Desktop::new(with_usage());
+    let shell = Shell { connect: desktop.open("Local terminal") };
+    let asked = shell.asked(&desktop);
+    assert_eq!(asked.metrics, [true]);
+    assert_eq!(asked.usage, [UsageOrder::Start]);
+    shell.sends(&mut desktop, Report::System("Windows 11 (26300)".into()));
+    shell.sends(&mut desktop, Report::Sample(sample(1)));
+    assert!(desktop.paints("Windows 11 (26300)"));
+    shell.sends(&mut desktop, Report::Limits(harness::statistics::reading(false)));
+    desktop.click("Set up Claude");
+    assert!(desktop.shows("On this computer") && desktop.shows("dev@example.com"));
+    assert!(!desktop.shows("SSH account") && !desktop.shows("SFTP"));
+    desktop.click("Set up");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Install]);
+    shell.sends(&mut desktop, Report::Claude(Ok(true)));
+    desktop.click("Claude");
+    desktop.click("Remove setup…");
+    assert!(desktop.shows("On this computer") && !desktop.shows("SSH account"));
+    desktop.click("Remove");
+    assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Remove]);
+    shell.sends(&mut desktop, Report::Claude(Ok(false)));
+    desktop.click("Sessions");
+    let asked = shell.asked(&desktop);
+    assert_eq!(asked.metrics, [false]);
+    assert_eq!(asked.usage, [UsageOrder::Stop]);
+    desktop.open_settings();
+    desktop.click("Show how busy a server is");
+    desktop.wait_until_saved("no bar", |library| !library.settings.show_statistics);
+    let another = Shell { connect: desktop.open("Local terminal") };
+    assert!(!desktop.shows("Show charts") && !desktop.shows("CPU"));
+    let asked = another.asked(&desktop);
+    assert!(asked.usage.is_empty() && asked.metrics.is_empty());
 }
 
 #[test]
@@ -1146,22 +1171,6 @@ fn without_forwards() -> Options {
     }
 }
 
-fn gib(tenths: u64) -> u64 {
-    tenths * (1 << 30) / 10
-}
-
-fn sample(second: u32) -> Sample {
-    let wave = |length: f32| (second as f32 / length).sin() * 0.5 + 0.5;
-    let burst = if second % 90 > 70 { 6_000_000.0 } else { 90_000.0 };
-    Sample {
-        cpu: (second > 0).then(|| 0.12 + 0.2 * wave(9.0) * wave(2.3) + 0.4 * wave(40.0)),
-        memory: Some(Usage { used: gib(52 + u64::from(second / 40)), total: gib(156) }),
-        disk: Some(Usage { used: gib(870), total: gib(1000) }),
-        network: Some(f64::from(burst * (0.4 + wave(3.0)))),
-        uptime: Some(f64::from(1_234_567 + second)),
-    }
-}
-
 fn scenes() -> Vec<Scene> {
     let light: fn() -> Options = || Options {
         size: Vec2::new(1440.0, 900.0),
@@ -1208,21 +1217,7 @@ fn scenes() -> Vec<Scene> {
     }
     fn usage(desktop: &mut Desktop, is_set_up: bool) {
         statistics(desktop);
-        let now = harness::NOW / 1000 + 240;
-        let limits = |five_hours, week| Limits {
-            measured: now - 60,
-            five_hours: Some(Limit { percent: five_hours, reset: now + 9_000 }),
-            week: Some(Limit { percent: week, reset: now + 300_000 }),
-        };
-        let claude =
-            if is_set_up { Claude::Installed(limits(62.0, 31.0)) } else { Claude::Available };
-        let account = Some(Account { email: "dev@example.com".into(), workspace: None }.into());
-        let reading = Reading {
-            claude,
-            codex: limits(18.0, 93.0),
-            claude_account: account.clone(),
-            codex_account: account,
-        };
+        let reading = harness::statistics::reading(is_set_up);
         let connect = desktop.connects().pop().unwrap();
         desktop.report(&connect, Progress::Metrics(Report::Limits(reading)));
     }

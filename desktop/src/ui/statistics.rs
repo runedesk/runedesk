@@ -1,4 +1,4 @@
-//! How busy the server of a connection is: a bar below its terminal, and charts
+//! How busy the computer is: a bar below its terminal, and charts
 //! above that bar for whoever wants more.
 
 mod limits;
@@ -17,7 +17,6 @@ use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::files::size;
 use crate::metrics::{self, History, KEPT, Report, Sample, Usage};
-use crate::model::Protocol;
 use crate::runtime::Input;
 use crate::workspace::{ConnectionId, Tab, TabState};
 
@@ -109,7 +108,7 @@ impl Measure {
 
 /// Reserve the room even while connecting, so the terminal starts at its final size.
 pub fn has_statistics(scene: &Scene, tab: &Tab) -> bool {
-    tab.session.fields.protocol == Protocol::Ssh && scene.library.settings.show_statistics
+    tab.session.fields.protocol.has_terminal() && scene.library.settings.show_statistics
 }
 
 /// The statistics of one tab.

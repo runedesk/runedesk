@@ -125,7 +125,7 @@ pub enum Input {
     Secret(SecretAnswer),
     Files(Order),
     Forward(forward::Order),
-    /// Whether someone looks at the statistics of the server.
+    /// Whether someone looks at the statistics below the terminal.
     Metrics(bool),
     Usage(metrics::limits::Order),
     /// Whether someone wants to know which folder the shell is in.

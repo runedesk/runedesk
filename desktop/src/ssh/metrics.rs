@@ -12,10 +12,9 @@ use super::handler::Handler;
 use super::tunnel::Sending;
 use super::{beside, describe};
 use crate::attempt::Report;
-use crate::metrics::{Line, Reader, Report as Metrics, Sample};
+use crate::metrics::{Line, PACE, Reader, Report as Metrics, Sample};
 use crate::runtime::Progress;
 
-const PACE: Duration = Duration::from_secs(1);
 /// How long the server may take for one look at itself.
 const PATIENCE: Duration = Duration::from_secs(10);
 

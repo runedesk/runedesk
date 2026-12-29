@@ -130,14 +130,14 @@ fn config_home() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn restrict_to_owner(directory: &Path) -> io::Result<()> {
+pub(crate) fn restrict_to_owner(directory: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
 }
 
 /// Replaces inherited access with the current user and the system account.
 #[cfg(windows)]
-fn restrict_to_owner(directory: &Path) -> io::Result<()> {
+pub(crate) fn restrict_to_owner(directory: &Path) -> io::Result<()> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,

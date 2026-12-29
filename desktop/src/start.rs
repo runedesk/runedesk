@@ -49,10 +49,16 @@ pub fn services(
     let desk = start_library(paths, vault::open_os_store, mailbox.clone(), saving)?;
     let events = mailbox.clone();
     let security_keys = security_key::system(ParentWindow::of(context));
-    let connector =
-        connector(desk.clone(), security_keys.sign.clone(), move |connection, progress| {
+    let home = paths::home();
+    let connector = connector(
+        desk.clone(),
+        security_keys.sign.clone(),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        local_paths(home.clone()),
+        move |connection, progress| {
             events.send(Event::Connection(connection, progress));
-        });
+        },
+    );
     let connections = Connections::new(runtime.clone(), connector);
     Ok(Services {
         desk,
@@ -74,10 +80,39 @@ pub fn services(
         find_fonts: fonts::find,
         aftermath,
         // Without one, `~` stays as typed and fails with the path in the message.
-        home: paths::home().unwrap_or_default(),
+        home: home.unwrap_or_default(),
         data,
         legacy_profiles: paths::legacy_profiles(),
     })
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn local_paths(home: Option<std::path::PathBuf>) -> crate::connector::LocalPaths {
+    use std::env::{split_paths, var_os};
+    use std::path::PathBuf;
+
+    let mut paths = crate::connector::LocalPaths::new(home);
+    let path = var_os("PATH").unwrap_or_default();
+    paths.search = split_paths(&path).filter(|p| p.is_absolute()).collect();
+    paths.codex_home = var_os("CODEX_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    #[cfg(unix)]
+    {
+        paths.extra.push("/usr/local/bin".into());
+        #[cfg(target_os = "macos")]
+        paths.extra.push("/opt/homebrew/bin".into());
+    }
+    #[cfg(windows)]
+    {
+        paths.bash = var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from);
+        paths.programs = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(|name| {
+                let path = PathBuf::from(var_os(name)?);
+                Some(if name == "LOCALAPPDATA" { path.join("Programs") } else { path })
+            })
+            .collect();
+    }
+    paths
 }
 
 fn start_library(

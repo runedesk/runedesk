@@ -952,13 +952,17 @@ fn output_that_piled_up_does_not_come_all_at_once() {
         }
     };
     let reports = client.reports.clone();
-    let connector =
-        connector(client.desk.clone(), client.device.sign(), move |connection, progress| {
+    let connector = connector(
+        client.desk.clone(),
+        client.device.sign(),
+        runedesk::connector::LocalPaths::new(Some(client.directory.path().to_owned())),
+        move |connection, progress| {
             if progress == Progress::Output {
                 look();
             }
             reports.lock().unwrap().push((connection, progress));
-        });
+        },
+    );
     client.connections = Connections::new(client.runtime.handle().clone(), connector);
     let profile = client.library.session(&session).unwrap().clone();
     let Opened::New(_, connection) = client.workspace.open(profile, &[]) else { panic!() };

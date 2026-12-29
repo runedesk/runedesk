@@ -1129,7 +1129,10 @@ fn changing_panes_never_resizes_the_grid() {
     let check = |desktop: &Desktop, name: &str| {
         assert!(desktop.paints(&format!("Files · {name}")), "{name}");
         assert!(desktop.shows("Hide charts"));
-        assert_eq!(desktop.shows("No statistics for this session."), name != "build");
+        assert_eq!(
+            desktop.shows("No statistics for this session."),
+            !matches!(name, "build" | "Local terminal")
+        );
         assert_eq!(desktop.shows("This session has no files."), name != "build");
         assert_eq!(areas(desktop), initial);
         assert_eq!(shell.terminal.lock().size(), shell_size);

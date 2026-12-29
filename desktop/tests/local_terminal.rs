@@ -6,10 +6,12 @@ mod device;
 mod harness;
 mod server;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client::{Attempt, Client, until};
 use runedesk::librarian::SecretChange;
+use runedesk::metrics::Report;
+use runedesk::metrics::limits::{Claude, Order};
 use runedesk::model::{Protocol, SessionDraft};
 use runedesk::runtime::{Input, Progress};
 use runedesk::terminal::GridSize;
@@ -58,6 +60,116 @@ fn shell(client: &mut Client) -> Attempt {
     let mut attempt = start(client, commands::SHELL);
     client.opened(&mut attempt);
     attempt
+}
+
+#[test]
+fn samples_come_each_second_only_while_someone_looks_and_end_with_the_shell() {
+    let mut client = Client::new();
+    let mut attempt = shell(&mut client);
+    let sample = |attempt: &mut Attempt| {
+        let Progress::Metrics(Report::Sample(sample)) = client.next(attempt) else { panic!() };
+        sample
+    };
+    // More samples can already be on their way when we ask to stop or exit.
+    let next_change = |attempt: &mut Attempt| loop {
+        match client.next(attempt) {
+            Progress::Metrics(Report::Sample(_)) => continue,
+            other => break other,
+        }
+    };
+    let started = Instant::now();
+    client.send(&attempt, Input::Metrics(true));
+    assert!(matches!(client.next(&mut attempt), Progress::Metrics(Report::System(_))));
+    let first = sample(&mut attempt);
+    assert!(first.cpu.is_none() && first.network.is_none());
+    client.type_text(&attempt, commands::SUM);
+    let next = sample(&mut attempt);
+    // Uptime can be rounded to whole seconds. The second sample takes a full interval.
+    assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
+    assert!(next.cpu.is_some() && next.network.is_some());
+    attempt.wait_for("40002");
+
+    client.send(&attempt, Input::Metrics(false));
+    // The answer means the worker has taken the stop order ahead of these keys.
+    client.type_text(&attempt, commands::KIND);
+    attempt.wait_for("it is xterm-256color");
+    let stopped = client.reports_of(attempt.connection);
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(client.reports_of(attempt.connection), stopped);
+
+    client.send(&attempt, Input::Metrics(true));
+    assert!(matches!(next_change(&mut attempt), Progress::Metrics(Report::System(_))));
+    assert!(sample(&mut attempt).network.is_none());
+    client.type_text(&attempt, "exit\r");
+    assert_eq!(next_change(&mut attempt), Progress::Ended(None));
+    client.expect_no_tasks();
+    assert_eq!(client.reports_of(attempt.connection).last(), Some(&Progress::Ended(None)));
+}
+
+#[test]
+fn counting_does_not_wait_for_a_break_in_the_output() {
+    let mut client = Client::new();
+    let mut attempt = shell(&mut client);
+    client.type_text(&attempt, commands::FLOOD);
+    attempt.wait_for("flood\nflood");
+    client.send(&attempt, Input::Metrics(true));
+    assert!(matches!(client.next(&mut attempt), Progress::Metrics(Report::System(_))));
+    for _ in 0..2 {
+        assert!(matches!(client.next(&mut attempt), Progress::Metrics(Report::Sample(_))));
+    }
+    client.connections.close(attempt.connection);
+}
+
+#[test]
+fn local_terminals_share_one_look_even_after_they_all_went_out_of_sight() {
+    use std::fs;
+
+    let mut client = Client::new();
+    let home = client.directory.path().to_owned();
+    let bin = home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir(home.join(".codex")).unwrap();
+    let reset = jiff::Timestamp::now().as_second() + 500;
+    let limits = serde_json::json!({"id":1, "result":{"rateLimits":{"primary":{
+        "windowDurationMins":300,"usedPercent":18,"resetsAt":reset
+    }}}});
+    #[cfg(windows)]
+    {
+        fs::write(bin.join("codex.cmd"), format!("@echo off\r\necho yes>>runs\r\nset /p init=\r\necho {{\"id\":0,\"result\":{{}}}}\r\nset /p ready=\r\necho {limits}\r\n")).unwrap();
+        fs::write(bin.join("claude.cmd"), "echo yes>started").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(bin.join("codex"), format!("#!/bin/sh\necho yes >>runs\nread -r init\necho '{{\"id\":0,\"result\":{{}}}}'\nread -r ready\necho '{limits}'\n")).unwrap();
+        fs::write(bin.join("claude"), "#!/bin/sh\necho yes >started\n").unwrap();
+        for name in ["codex", "claude"] {
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let mut shells: Vec<_> = (0..4).map(|_| shell(&mut client)).collect();
+    assert!(!home.join("runs").exists());
+    for shell in &shells {
+        client.send(shell, Input::Usage(Order::Start));
+    }
+    let read = |shell: &mut Attempt| {
+        let Progress::Metrics(Report::Limits(reading)) = client.next(shell) else { panic!() };
+        assert_eq!(reading.claude, Claude::Available);
+        assert_eq!(reading.codex.five_hours.unwrap().percent, 18.0);
+        reading
+    };
+    let first = read(&mut shells[0]);
+    for shell in &mut shells[1..] {
+        assert_eq!(read(shell), first);
+    }
+    for shell in &shells {
+        client.send(shell, Input::Usage(Order::Stop));
+    }
+    std::thread::sleep(Duration::from_millis(1100));
+    client.send(&shells[0], Input::Usage(Order::Start));
+    assert_eq!(read(&mut shells[0]), first);
+    assert_eq!(fs::read_to_string(home.join("runs")).unwrap().lines().count(), 1);
+    assert!(!home.join("started").exists());
 }
 
 #[test]

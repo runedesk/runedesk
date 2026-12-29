@@ -5,7 +5,6 @@ use std::path::Path;
 use egui::{Align, Context, RichText, ScrollArea, Ui};
 use fastframe_ui::{AlertDialog, AlertDialogAction, Button, Kbd, Link, Toggle};
 
-use super::fonts::Fonts;
 use super::keys::{self, Place};
 use super::logins::Logins;
 use super::phone;
@@ -39,7 +38,7 @@ impl SettingsPage {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     ui.add_space(20.0);
                     section(ui, "Appearance", |ui| appearance(ui, &mut settings));
-                    section(ui, "Terminal", |ui| terminal(ui, &mut settings, scene.fonts));
+                    section(ui, "Terminal", |ui| terminal(ui, &mut settings, scene));
                     section(ui, "Security", |ui| security(ui, &mut settings, scene));
                     if security_key::ARE_SUPPORTED {
                         self.passkeys(ui, scene);
@@ -232,8 +231,8 @@ fn appearance(ui: &mut Ui, settings: &mut Settings) {
     );
 }
 
-fn terminal(ui: &mut Ui, settings: &mut Settings, fonts: &Fonts) {
-    fonts.show(ui, &mut settings.terminal_font);
+fn terminal(ui: &mut Ui, settings: &mut Settings, scene: &Scene) {
+    scene.fonts.show(ui, &mut settings.terminal_font);
     let mut sizes: Vec<f32> = (10..=20).map(|size| size as f32).collect();
     // An imported size that is not in the list stays selectable.
     if !sizes.contains(&settings.terminal_font_size) {
@@ -254,16 +253,26 @@ fn terminal(ui: &mut Ui, settings: &mut Settings, fonts: &Fonts) {
     widgets::explained(
         ui,
         Toggle::new(&mut settings.show_statistics, "Show how busy a server is"),
-        "In a bar below its terminal. RuneDesk runs a small command on the server for that, \
-         only while you look at the terminal. It needs Linux.",
+        if scene.is_phone {
+            "In a bar below its terminal. RuneDesk runs a small command on the server for that, \
+             only while you look at the terminal. It needs Linux."
+        } else {
+            "A bar below the terminal on this computer or a Linux server. \
+             On a server RuneDesk runs a short command while you look."
+        },
     );
     ui.add_enabled_ui(settings.show_statistics, |ui| {
         widgets::explained(
             ui,
             Toggle::new(&mut settings.show_usage, "Show Claude and Codex usage"),
-            "Every five minutes while the bar is in sight. Codex uses its own login. \
-             Point at a gauge or tap it to see the account on the server. \
-             Turn this off and on again to offer Claude Code setup in all sessions.",
+            if scene.is_phone {
+                "Every five minutes while the bar is in sight. Codex uses its own login. \
+                 Point at a gauge or tap it to see the account on the server. \
+                 Turn this off and on again to offer Claude Code setup in all sessions."
+            } else {
+                "On this computer or a server, every five minutes while the bar is in sight. \
+                 Codex uses its own login. Turn this off and on again to offer Claude Code setup in all sessions."
+            },
         );
     });
 }

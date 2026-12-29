@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use egui::Key;
 use egui_kittest::kittest::Queryable;
+use harness::statistics::{reading, sample, with_usage};
 use harness::{CTRL, Desktop, Options, Scene, draw};
+use runedesk::metrics::Report;
 use runedesk::model::{Protocol, SessionDraft};
 use runedesk::platform::files::Pick;
 use runedesk::runtime::Progress;
@@ -51,6 +53,7 @@ fn a_terminal_on_this_computer_opens_in_a_new_tab_without_being_saved() {
     assert_eq!(connect.target.session.fields.program, None, "the usual shell");
     assert_eq!(connect.target.session.fields.working_directory, None);
     assert!(desktop.shows("Starting Local terminal…"));
+    assert!(desktop.shows("CPU") && desktop.shows("Show charts"));
 
     desktop.report(&connect, Progress::Failed("synthetic".to_owned()));
     assert!(desktop.shows("Could not start"));
@@ -83,8 +86,8 @@ fn a_shell_runs_in_the_window() {
     assert!(desktop.shows("Split"));
     // There is nothing to search before the shell has said something.
     desktop.wait_for("Search the output");
-    // Only what a server has.
-    for absent in ["Files", "Forwarding", "CPU"] {
+    assert!(desktop.shows("CPU"));
+    for absent in ["Files", "Forwarding"] {
         assert!(!desktop.shows(absent), "{absent}");
     }
     desktop.type_text(if cfg!(windows) { "set /a 40000+2" } else { "echo $((40000+2))" });
@@ -156,11 +159,54 @@ fn one_that_is_saved_is_found_and_has_no_address() {
     assert!(!desktop.shows("password"), "it never had one");
 }
 
+#[test]
+fn one_refusal_covers_saved_and_unsaved_local_terminals_only() {
+    let mut options = with_usage();
+    let prepare = options.prepare;
+    options.prepare = Box::new(move |store| {
+        prepare(store);
+        saves("here")(store);
+    });
+    let mut desktop = Desktop::new(options);
+    let offer = Progress::Metrics(Report::Limits(reading(false)));
+    let saved = desktop.open("here");
+    desktop.report(&saved, offer.clone());
+    desktop.click("Set up Claude");
+    desktop.click("Don't ask again on this computer");
+    desktop.wait_until_saved("the choice", |library| library.settings.declined_claude.len() == 1);
+    desktop.wait_gone("Set up Claude");
+    let local = desktop.open("Local terminal");
+    desktop.report(&local, offer.clone());
+    assert!(!desktop.shows("Set up Claude"));
+    let ssh = desktop.open("build");
+    desktop.report(&ssh, offer);
+    assert!(desktop.shows("Set up Claude"));
+}
+
+fn statistics(desktop: &mut Desktop, installed: bool) {
+    let connect = desktop.open("Local terminal");
+    desktop.print(&connect, "PowerShell 7.5.4\r\n\x1b[32mPS\x1b[0m C:\\Users\\dev> ");
+    desktop.report(&connect, Progress::Metrics(Report::System("Windows 11 (26300)".into())));
+    for second in 0..240 {
+        desktop.skip(Duration::from_secs(1));
+        desktop.report(&connect, Progress::Metrics(Report::Sample(sample(second))));
+    }
+    desktop.report(&connect, Progress::Metrics(Report::Limits(reading(installed))));
+}
+
 /// Pictures for people to look at: `cargo test --test ui_local -- --ignored`.
 #[test]
 #[ignore = "draws pictures and checks nothing"]
 fn pictures() {
     let scenes: Vec<Scene> = vec![
+        ("local-statistics", with_usage, |desktop| {
+            statistics(desktop, true);
+            desktop.click("Show charts");
+        }),
+        ("local-setup", with_usage, |desktop| {
+            statistics(desktop, false);
+            desktop.click("Set up Claude");
+        }),
         ("local-form", Options::default, |desktop| {
             desktop.press_with(CTRL, Key::N);
             desktop.type_text("Debian");

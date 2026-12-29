@@ -7,8 +7,9 @@ use egui::{CursorIcon, Key, Pos2, Rect, ViewportCommand, ViewportId, pos2, vec2}
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
 use harness::{CTRL, Desktop, Options, Scene, draw};
+use runedesk::metrics::Report;
 use runedesk::model::Protocol;
-use runedesk::runtime::Progress;
+use runedesk::runtime::{Input, Progress};
 
 /// The tabs from left to right, by what they are called.
 fn tabs(desktop: &Desktop) -> Vec<String> {
@@ -357,6 +358,28 @@ fn add(desktop: &mut Desktop, name: &str) {
     assert!(!desktop.shows("New session"));
     desktop.type_text(name);
     desktop.press(Key::Enter);
+}
+
+#[test]
+fn both_terminals_in_a_grid_keep_counting_when_the_keyboard_moves() {
+    let mut desktop = Desktop::new(Options::default());
+    let ssh = desktop.open("build");
+    add(&mut desktop, "Local terminal");
+    let local = desktop.connects().pop().unwrap();
+    desktop.report(&local, Progress::Opened);
+    for (terminal, system) in [(&ssh, "Linux 6.8"), (&local, "Windows 11 (26300)")] {
+        assert!(desktop.inputs(terminal).iter().any(|order| matches!(order, Input::Metrics(true))));
+        desktop.report(terminal, Progress::Metrics(Report::System(system.into())));
+    }
+    desktop.click("Show charts");
+    assert!(desktop.paints("Windows 11 (26300)"));
+    let here = desktop.place("Terminal, build").center();
+    desktop.click_at(here, 1);
+    desktop.window.run_ok();
+    assert!(desktop.paints("Linux 6.8") && desktop.shows("Hide charts"));
+    for terminal in [&local, &ssh] {
+        assert!(!desktop.inputs(terminal).iter().any(|order| matches!(order, Input::Metrics(_))));
+    }
 }
 
 #[test]

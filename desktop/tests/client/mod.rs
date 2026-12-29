@@ -107,9 +107,14 @@ impl Client {
         let reports = Arc::<Mutex<Vec<_>>>::default();
         let sink = reports.clone();
         let device = Device::plugged_in();
-        let connector = connector(desk.clone(), device.sign(), move |connection, progress| {
-            sink.lock().unwrap().push((connection, progress));
-        });
+        let connector = connector(
+            desk.clone(),
+            device.sign(),
+            runedesk::connector::LocalPaths::new(Some(directory.path().to_owned())),
+            move |connection, progress| {
+                sink.lock().unwrap().push((connection, progress));
+            },
+        );
         Self {
             connections: Connections::new(runtime.handle().clone(), connector),
             workspace: Workspace::default(),

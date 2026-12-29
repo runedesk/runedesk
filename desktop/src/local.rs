@@ -1,11 +1,15 @@
 //! A terminal on this computer. Its shell runs behind a pseudo terminal, and a thread of
 //! its own passes on what goes in and out.
 
+mod usage;
+
+pub use usage::LocalPaths;
+
 use std::io::{self, ErrorKind, Read, Write};
 use std::panic::resume_unwind;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +20,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 
 use crate::attempt::{ANSWERS_WAITING, Report, announce};
-use crate::platform::{paths, shell};
+use crate::platform::shell;
 use crate::runtime::{Connect, Input, Progress};
 use crate::terminal::{GridSize, SharedTerminal};
 use crate::working_directory;
@@ -28,10 +32,22 @@ const PIECE: usize = 32 * 1024;
 const QUIET: Duration = Duration::from_millis(100);
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
+pub struct Computer {
+    paths: Arc<LocalPaths>,
+    usage: OnceLock<usage::Shared>,
+}
+
+impl Computer {
+    pub fn new(paths: LocalPaths) -> Arc<Self> {
+        Arc::new(Self { paths: Arc::new(paths), usage: OnceLock::new() })
+    }
+}
+
 /// Runs one shell until it ends or its input closes.
 pub async fn run(
     connect: Connect,
     mut inbox: UnboundedReceiver<Input>,
+    computer: Arc<Computer>,
     report: impl Fn(Progress) + Send + Sync + 'static,
 ) {
     let poller = match Poller::new() {
@@ -41,22 +57,35 @@ pub async fn run(
     let (sender, orders) = mpsc::channel();
     let to_shell = ToShell { sender: Some(sender), poller: poller.clone() };
     let (alive, mut over) = oneshot::channel::<()>();
+    let report: Report = Arc::new(report);
+    let output = report.clone();
+    let home = computer.paths.home.clone();
     let worker = thread::spawn(move || {
         let _alive = alive;
-        serve(connect, &poller, &orders, Arc::new(report));
+        serve(connect, &poller, &orders, output, home.as_deref())
     });
-    loop {
-        tokio::select! {
-            input = inbox.recv() => match input {
-                Some(input) => to_shell.send(input),
-                // The thread ends the shell, and nobody has to wait for that.
-                None => return,
-            },
-            _ = &mut over => break,
+    let (metrics, wanted) = tokio::sync::mpsc::unbounded_channel();
+    let (usage, requests) = tokio::sync::mpsc::unbounded_channel();
+    let relay = async {
+        while let Some(input) = inbox.recv().await {
+            match input {
+                Input::Metrics(start) => metrics.send(start).unwrap(),
+                Input::Usage(order) => usage.send(order).unwrap(),
+                input => to_shell.send(input),
+            }
         }
+    };
+    tokio::select! {
+        // The thread ends the shell, and nobody has to wait for that.
+        () = relay => return,
+        () = crate::metrics::local::serve(wanted, report.clone()) => return,
+        () = usage::serve(&computer, requests, report.clone()) => return,
+        _ = &mut over => {}
     }
-    if let Err(panic) = worker.join() {
-        resume_unwind(panic);
+    match worker.join() {
+        Ok(Some(end)) => report(end),
+        Ok(None) => {}
+        Err(panic) => resume_unwind(panic),
     }
 }
 
@@ -88,9 +117,9 @@ impl Drop for ToShell {
     }
 }
 
-fn start_in(chosen: Option<&str>) -> Result<Option<PathBuf>, String> {
-    let Some(name) = chosen else { return Ok(paths::home()) };
-    let folder = working_directory::local(name)?;
+fn start_in(chosen: Option<&str>, home: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(name) = chosen else { return Ok(home.map(Path::to_owned)) };
+    let folder = working_directory::in_home(name, home)?;
     // On Unix the terminal library ignores a failed change of folder.
     let check = if cfg!(unix) { folder.join(".") } else { folder.clone() };
     match check.metadata() {
@@ -103,19 +132,25 @@ fn start_in(chosen: Option<&str>) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn serve(connect: Connect, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>, report: Report) {
+fn serve(
+    connect: Connect,
+    poller: &Arc<Poller>,
+    orders: &mpsc::Receiver<Input>,
+    report: Report,
+    home: Option<&Path>,
+) -> Option<Progress> {
     let Connect { target, terminal, .. } = connect;
     let program = target.session.fields.program.as_deref();
     let chosen = target.session.fields.working_directory.as_deref();
     let failed = |reason: String| {
         let program = program.unwrap_or(shell::USUAL);
         let place = chosen.map(|name| format!(" in “{name}”")).unwrap_or_default();
-        report(Progress::Failed(format!("Could not start {program}{place}: {reason}")));
+        Some(Progress::Failed(format!("Could not start {program}{place}: {reason}")))
     };
     let size = terminal.lock().size();
     let options = Options {
         shell: shell::command(program),
-        working_directory: match start_in(chosen) {
+        working_directory: match start_in(chosen, home) {
             Ok(folder) => folder,
             Err(reason) => return failed(reason),
         },
@@ -129,9 +164,9 @@ fn serve(connect: Connect, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>,
     report(Progress::Opened);
     let mut shell = Shell { pty, terminal, report, size, unread: Vec::new() };
     match shell.run(poller, orders) {
-        Ok(End::Closed) => {}
-        Ok(End::Finished) => (shell.report)(Progress::Ended(None)),
-        Err(error) => (shell.report)(Progress::Ended(Some(error.to_string()))),
+        Ok(End::Closed) => None,
+        Ok(End::Finished) => Some(Progress::Ended(None)),
+        Err(error) => Some(Progress::Ended(Some(error.to_string()))),
     }
 }
 
