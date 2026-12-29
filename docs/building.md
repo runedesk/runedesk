@@ -4,6 +4,26 @@ The [README](../README.md#build-and-test) says how to build RuneDesk and run its
 
 `Cargo.lock` has the exact version of every dependency, and `rust-toolchain.toml` the version of Rust. Nothing needs CMake, NASM or Node. Comments in `Cargo.toml` say why some features are on or off.
 
+## Checks before a merge
+
+[`ci.yml`](../.github/workflows/ci.yml) runs for every pull request. A merge waits for `check (windows-latest)` and `check (ubuntu-latest)`. A failure on either system fails both checks. If only files in `docs/` or Markdown files at the root changed, both pass without building the app. The two Macs run separately. Neither a merge nor the draft of a release waits for those tests.
+
+On Windows and Linux, Clippy checks all targets while another job builds and runs the tests. Linux also checks the formatting once. The test job presses real keys on Windows. On Linux it tries GNOME Keyring and OpenSSH, then opens the window on a virtual screen.
+
+A release build runs alongside these jobs on `main`, for a tag from [`packages.yml`](../.github/workflows/packages.yml) and for a run started by hand. A pull request also needs it if it changes `Cargo.toml`, `Cargo.lock`, `build.rs`, `rust-toolchain.toml` or the workflow `ci.yml` itself.
+
+Mac runners are scarce. Each Mac runs Clippy and the tests in one job, then tries the keychain and opens the window. When a release build is due, it runs last.
+
+A new push to a pull request cancels the previous run. A push to `main` lets the running checks finish so they can save the caches.
+
+### What the next run can reuse
+
+Only pushes to `main` save caches. The keys include `Cargo.lock` and `rust-toolchain.toml`. An exact match needs no save. Other runs can also use an older cache.
+
+The test job saves the downloads after compiling, before any test can fail. The release build and the Macs reuse only the downloads. On Windows and Linux, Clippy and the tests also save separate caches of dependencies. Clippy uses metadata and the tests need compiled code. Cargo removes RuneDesk and its tests before saving those caches. The test job then builds them again.
+
+Allow about 4 GB for one set of caches, including the downloads for all four systems. The packages use about another 0.7 GB per tag. Older sets share the same 10 GB.
+
 ## Building the packages
 
 | System | Command, from `desktop/` | Needed besides Rust |

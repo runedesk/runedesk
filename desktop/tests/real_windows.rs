@@ -3,7 +3,8 @@
 //!
 //! ```sh
 //! RUNEDESK_WINDOWS=127.0.0.1:3389 RUNEDESK_WINDOWS_USER=remote \
-//!     RUNEDESK_WINDOWS_PASSWORD_FILE=<file> cargo test --test windows -- --ignored --test-threads 1
+//!     RUNEDESK_WINDOWS_PASSWORD_FILE=<file> \
+//!     cargo test --test real_windows -- --ignored --test-threads 1
 //! ```
 //!
 //! With `RUNEDESK_JUMP_HOST=user@host:port` and `RUNEDESK_JUMP_HOST_KEY=<file>`, all of it goes

@@ -11,15 +11,24 @@ on:
       - 'desktop/**'
       - '.github/workflows/ci.yml'
   workflow_dispatch:
-  # Packages runs the same checks before it collects a release.
+  # Packages calls the Mac checks separately so it need not wait for a Mac.
   workflow_call:
+    inputs:
+      only:
+        description: Run the required checks or just the Mac checks.
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: tests-${{ inputs.only || 'all' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: '0'
+  SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 defaults:
   run:
@@ -31,79 +40,121 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      only-docs: ${{ steps.files.outputs.only-docs }}
+      build: ${{ steps.files.outputs.build }}
     steps:
       # A pull request merged into its base, and the base.
       - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
           fetch-depth: 2
       - id: files
-        if: github.event_name == 'pull_request'
-        run: |
-          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
-          echo "$files"
-          # Texts and pictures. Everything else can change the app, or how it is tested.
-          if ! grep -qvE '^docs/|^[^/]+\.md$' <<< "$files"; then
-            echo "only-docs=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  # A merge waits for these two names, also where there is nothing to test.
-  docs:
-    name: check (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.only-docs == 'true'
-    strategy:
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: echo "Only texts and pictures changed, so there is nothing to test."
         working-directory: .
+        run: |
+          build=release
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            if ! grep -qvE '^docs/|^[^/]+\.md$' <<< "$files"; then
+              build=docs
+            elif ! grep -qE '^desktop/(Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain\.toml)$|^\.github/workflows/ci\.yml$' <<< "$files"; then
+              build=test
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
 
-  check:
+  clippy:
     needs: changes
-    if: needs.changes.outputs.only-docs != 'true'
-    strategy:
+    if: &run-tests inputs.only != 'macos' && needs.changes.outputs.build != 'docs'
+    strategy: &systems
       fail-fast: false
       matrix:
-        # The first Mac has an Apple processor.
-        os: [windows-latest, ubuntu-latest, macos-latest, macos-15-intel]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    # RuneDesk never ran on a Mac before these checks. Until they pass there, they hold up
-    # neither a merge nor a release. Then this line can go.
-    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
-    # Without a cache, Windows needs about 45.
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install Linux build packages
+      - &linux
+        name: Install Linux build packages
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           pkg-config libasound2-dev libdbus-1-dev
 
-      - uses: actions/cache@v6
+      - &registry
+        uses: actions/cache/restore@v6
+        id: registry
         with:
-          path: |
+          path: &downloads |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            desktop/target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml') }}
-          restore-keys: rust-${{ runner.os }}-${{ runner.arch }}-
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml') }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && format('cargo-{0}-{1}-', runner.os, runner.arch) || '' }}
+
+      # Clippy needs metadata. The tests need code as well.
+      - &dependencies
+        uses: actions/cache/restore@v6
+        id: deps
+        with:
+          path: &artifacts |
+            desktop/target/debug/.fingerprint
+            desktop/target/debug/build
+            desktop/target/debug/deps
+          key: ${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml') }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && format('{0}-{1}-{2}-', github.job, runner.os, runner.arch) || '' }}
 
       # rustup installs the pinned toolchain from rust-toolchain.toml.
-      - run: rustup show
-      - run: cargo fmt --all -- --check
-      - run: cargo check --locked --all-targets
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - &rust
+        run: rustup show
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - run: &clippy cargo clippy --locked --all-targets -- -D warnings
+
+      # If a test shares a dependency's name, cargo clean removes its metadata too.
+      - &clean
+        if: &save-deps env.SAVE_CACHE == 'true' && steps.deps.outputs.cache-hit != 'true'
+        run: cargo clean --locked -p runedesk
+      - &save
+        if: *save-deps
+        uses: actions/cache/save@v6
+        with:
+          path: *artifacts
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+  test:
+    needs: changes
+    if: *run-tests
+    strategy: *systems
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *linux
+      - *registry
+      - *dependencies
+      - *rust
+
+      # Save before a test can fail.
+      - &compile-tests
+        if: env.SAVE_CACHE == 'true'
+        run: cargo test --locked --all-targets --no-run
+      - &save-downloads
+        if: env.SAVE_CACHE == 'true' && steps.registry.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *downloads
+          key: ${{ steps.registry.outputs.cache-primary-key }}
+      - *clean
+      - *save
+
       # One run shows everything that fails.
-      - run: cargo test --locked --all-targets --no-fail-fast
+      - &tests
+        run: cargo test --locked --all-targets --no-fail-fast
 
       # The steps below start the real keyring, a real server and the real
       # window. The runner is a disposable machine with no RuneDesk data of
@@ -137,16 +188,6 @@ jobs:
           # A renamed test would otherwise pass by not running at all.
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/keyring.log"
 
-      - name: Save a secret in the keychain
-        if: runner.os == 'macOS'
-        timeout-minutes: 5
-        env:
-          TEST: the_system_store_keeps_a_long_key_across_restarts
-        run: |
-          cargo test --locked --test vault -- --ignored --exact "$TEST" \
-            | tee "$RUNNER_TEMP/keychain.log"
-          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/keychain.log"
-
       # Its own server for this account, which only knows a key made for it.
       - name: Work with OpenSSH
         if: runner.os == 'Linux'
@@ -166,9 +207,85 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a -s '-screen 0 1440x900x24' bash tests/smoke.sh target/debug/runedesk
 
+  release:
+    needs: changes
+    if: inputs.only != 'macos' && needs.changes.outputs.build == 'release'
+    strategy: *systems
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *linux
+      - *registry
+      - *rust
+      - run: &release cargo build --locked --release
+
+  # A merge waits for these names. Only the skips chosen by changes are OK.
+  check:
+    name: check (${{ matrix.os }})
+    needs: [changes, clippy, test, release]
+    if: always() && inputs.only != 'macos'
+    strategy: *systems
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        if: always()
+        working-directory: .
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.changes.outputs.build }}
+          RESULTS: ${{ needs.clippy.result }} ${{ needs.test.result }} ${{ needs.release.result }}
+        run: |
+          echo "Changes: $CHANGES ($BUILD)"
+          echo "Clippy, tests, release: $RESULTS"
+          [[ $CHANGES == success ]]
+          case "$BUILD" in
+            docs)    expected='skipped skipped skipped' ;;
+            test)    expected='success success skipped' ;;
+            release) expected='success success success' ;;
+            *) exit 1 ;;
+          esac
+          [[ $RESULTS == "$expected" ]]
+
+  # Mac runners are scarce. Keep one job per Mac and let the other checks finish without it.
+  macos:
+    needs: changes
+    if: inputs.only != 'required' && needs.changes.outputs.build != 'docs'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *registry
+      - *rust
+      - id: clippy
+        continue-on-error: true
+        run: *clippy
+      - *compile-tests
+      - *save-downloads
+      - *tests
+
+      - name: Save a secret in the keychain
+        timeout-minutes: 5
+        env:
+          TEST: the_system_store_keeps_a_long_key_across_restarts
+        run: |
+          cargo test --locked --test vault -- --ignored --exact "$TEST" \
+            | tee "$RUNNER_TEMP/keychain.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/keychain.log"
+
       - name: Open the window on a Mac
-        if: runner.os == 'macOS'
         timeout-minutes: 5
         run: bash tests/smoke.sh target/debug/runedesk
 
-      - run: cargo build --locked --release
+      - if: ${{ !cancelled() && needs.changes.outputs.build == 'release' }}
+        run: *release
+
+      - name: Report a Clippy failure after the other checks
+        if: steps.clippy.outcome == 'failure'
+        run: exit 1

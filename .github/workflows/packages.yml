@@ -33,6 +33,15 @@ jobs:
   check:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
+    with:
+      only: required
+
+  # Collect can start even if GitHub has no free Mac for these tests.
+  check-macos:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+    with:
+      only: macos
 
   windows:
     name: Windows installer
