@@ -392,6 +392,7 @@ impl V1Session {
                 ssh: ssh.map(V1SshOptions::into_native),
                 rdp: self.rdp_options.map(V1RdpOptions::into_native),
                 program: None,
+                working_directory: None,
                 through: None,
             },
             forwards: forwards.into_iter().flatten().map(V1Forward::into_native).collect(),

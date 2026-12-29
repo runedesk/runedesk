@@ -7,6 +7,8 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::working_directory;
+
 /// Milliseconds since the Unix epoch, the unit v1 profiles already use.
 pub type Millis = i64;
 
@@ -332,6 +334,8 @@ pub struct SessionFields {
     /// The command line that a terminal on this computer runs in place of the usual
     /// shell.
     pub program: Option<String>,
+    /// Where the shell or program starts, on the server or on this computer.
+    pub working_directory: Option<String>,
     /// The saved SSH session whose server is the jump host for this one. That one can
     /// have a jump host as well.
     pub through: Option<SessionId>,
@@ -447,11 +451,16 @@ impl SessionFields {
         &self,
         kind_of: impl Fn(&CredentialId) -> Option<CredentialKind>,
     ) -> Vec<FieldError> {
-        if self.protocol == Protocol::Local {
-            return Vec::new();
-        }
         let mut problems = Vec::new();
         let mut fail = |field, message| problems.push(FieldError { field, message });
+        if self.protocol == Protocol::Local {
+            if let Some(folder) = &self.working_directory
+                && let Err(message) = working_directory::local(folder)
+            {
+                fail(Field::WorkingDirectory, message);
+            }
+            return problems;
+        }
         if let Err(message) = parse_host(&self.host) {
             fail(Field::Host, message);
         }
@@ -478,6 +487,12 @@ impl SessionFields {
                 }
                 Some(Some(_)) => {}
             },
+        }
+        if self.protocol == Protocol::Ssh
+            && let Some(folder) = &self.working_directory
+            && let Err(message) = working_directory::go_to(folder)
+        {
+            fail(Field::WorkingDirectory, message);
         }
         problems
     }
@@ -650,6 +665,7 @@ pub enum Field {
     AuthMethod,
     KeyPath,
     Credential,
+    WorkingDirectory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -683,6 +699,7 @@ impl SessionDraft {
             ssh: None,
             rdp: None,
             program: None,
+            working_directory: None,
             through: None,
         })
     }
@@ -694,6 +711,10 @@ impl SessionDraft {
 
     /// Switches protocol. A default port follows the protocol, a custom one stays.
     pub fn set_protocol(&mut self, protocol: Protocol) {
+        if protocol != self.fields.protocol {
+            // A folder on this computer means something else on a server.
+            self.fields.working_directory = None;
+        }
         if self.port.trim() == self.fields.protocol.default_port().to_string() {
             self.port = protocol.default_port().to_string();
         }
@@ -751,6 +772,12 @@ fn normalized(mut fields: SessionFields) -> SessionFields {
     fields.host = parse_host(&fields.host).unwrap_or(fields.host);
     fields.username = non_blank(fields.username);
     fields.program = non_blank(fields.program);
+    // Even a trailing control character is unsafe to type into a shell.
+    fields.working_directory = fields
+        .working_directory
+        .filter(|_| fields.protocol.has_terminal())
+        .map(|folder| folder.trim_matches(' ').to_owned())
+        .filter(|folder| !folder.is_empty());
     if fields.protocol == Protocol::Local {
         // Nothing would show them any more.
         fields.host.clear();
@@ -831,6 +858,66 @@ mod tests {
         assert_eq!(fields.target(), "dev@build.example:22");
         assert_eq!(fields.folder, None);
         assert_eq!(fields.tags, ["ci", "linux"]);
+    }
+
+    #[test]
+    fn a_shell_starts_in_a_folder_it_can_reach_from_anywhere() {
+        let mut draft = draft();
+        for folder in ["/", "/srv/app", "~", "~/Joe's $work", "/a \"quote\""] {
+            draft.fields.working_directory = Some(format!(" {folder} "));
+            let saved = draft.validate(|_| None).unwrap();
+            assert_eq!(saved.working_directory.as_deref(), Some(folder));
+        }
+        for folder in ["work", "~dev", "~other/work", r"~/a\b", "/a\nb", "/a\t", "/a\x1b", "/a\0"] {
+            draft.fields.working_directory = Some(folder.into());
+            assert_eq!(failing_fields(&draft), [Field::WorkingDirectory], "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_local_folder_needs_a_full_path_but_can_come_later() {
+        let mut draft = draft();
+        draft.set_protocol(Protocol::Local);
+        let home = crate::platform::paths::home().unwrap();
+        for (folder, path) in [("~", home.clone()), ("~/not here", home.join("not here"))] {
+            draft.fields.working_directory = Some(folder.into());
+            let saved = draft.validate(|_| None).unwrap();
+            assert_eq!(
+                working_directory::local(saved.working_directory.as_ref().unwrap()).unwrap(),
+                path
+            );
+        }
+        if cfg!(windows) {
+            assert_eq!(working_directory::local(r"~\work").unwrap(), home.join("work"));
+            assert!(working_directory::local(r"Z:\not here").is_ok());
+            assert!(working_directory::local(r"Z:work").is_err());
+        } else {
+            assert!(working_directory::local("/not here").is_ok());
+            assert!(working_directory::local(r"~\work").is_err());
+        }
+        for folder in ["work", "./work", "~other", "~/a\0b"] {
+            draft.fields.working_directory = Some(folder.into());
+            assert_eq!(failing_fields(&draft), [Field::WorkingDirectory], "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn a_starting_folder_is_only_for_the_terminal_it_was_chosen_for() {
+        let mut draft = draft();
+        draft.fields.folder = Some("Work".into());
+        draft.fields.working_directory = Some("  ".into());
+        assert_eq!(draft.validate(|_| None).unwrap().working_directory, None);
+        for protocol in [Protocol::Local, Protocol::Ssh, Protocol::Sftp, Protocol::Rdp] {
+            draft.fields.working_directory = Some("~/app".into());
+            draft.set_protocol(protocol);
+            assert_eq!(draft.fields.working_directory, None);
+            if !protocol.has_terminal() {
+                draft.fields.working_directory = Some("hidden".into());
+            }
+            let saved = draft.validate(|_| None).unwrap();
+            assert_eq!(saved.working_directory, None);
+            assert_eq!(saved.folder.as_deref(), Some("Work"));
+        }
     }
 
     #[test]

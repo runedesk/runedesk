@@ -198,9 +198,11 @@ pub fn pick<W>(_window: &W, what: Pick, answer: Answer) {
         answer(path.and_then(|path| match what {
             // The session needs it every time, and copies do not last.
             Pick::KeyFile => keep_key(&path).ok(),
-            Pick::LegacyProfile | Pick::SshConfig | Pick::KnownHosts | Pick::SharedFolder => {
-                Some(path)
-            }
+            Pick::LegacyProfile
+            | Pick::SshConfig
+            | Pick::KnownHosts
+            | Pick::SharedFolder
+            | Pick::WorkingDirectory => Some(path),
         }));
     }));
 }

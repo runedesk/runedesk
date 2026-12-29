@@ -372,7 +372,8 @@ impl Store {
                 "UPDATE sessions SET name = ?2, protocol = ?3, host = ?4, port = ?5,
                     username = ?6, auth_method = ?7, credential_id = ?8, folder = ?9, tags = ?10,
                     notes = ?11, favorite = ?12, ssh_options = ?13, rdp_options = ?14,
-                    updated_at = ?15, program = ?16, through = ?17, missing_credential_id = NULL
+                    updated_at = ?15, program = ?16, through = ?17, working_directory = ?18,
+                    missing_credential_id = NULL
                  WHERE id = ?1",
                 params![
                     id.as_str(),
@@ -392,6 +393,7 @@ impl Store {
                     now,
                     fields.program,
                     fields.through.as_ref().map(SessionId::as_str),
+                    fields.working_directory,
                 ],
             )?)
         })
@@ -877,9 +879,10 @@ fn insert_session(connection: &Connection, session: &Session, position: i64) -> 
     connection.execute(
         "INSERT INTO sessions (id, position, name, protocol, host, port, username, auth_method,
             credential_id, missing_credential_id, folder, tags, notes, favorite, last_used_at,
-            created_at, updated_at, ssh_options, rdp_options, forwards, program, through)
+            created_at, updated_at, ssh_options, rdp_options, forwards, program, through,
+            working_directory)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22)",
+            ?19, ?20, ?21, ?22, ?23)",
         params![
             session.id.as_str(),
             position,
@@ -903,6 +906,7 @@ fn insert_session(connection: &Connection, session: &Session, position: i64) -> 
             to_json(&session.forwards),
             fields.program,
             fields.through.as_ref().map(SessionId::as_str),
+            fields.working_directory,
         ],
     )?;
     Ok(())
@@ -1071,6 +1075,7 @@ fn session(row: &Row<'_>) -> Result<Session> {
             ssh: ssh.map(|text| from_json(&text, "sessions.ssh_options")).transpose()?,
             rdp: rdp.map(|text| from_json(&text, "sessions.rdp_options")).transpose()?,
             program: row.get("program")?,
+            working_directory: row.get("working_directory")?,
             through: row.get::<_, Option<String>>("through")?.map(Into::into),
         },
         forwards: from_json(&row.get::<_, String>("forwards")?, "sessions.forwards")?,

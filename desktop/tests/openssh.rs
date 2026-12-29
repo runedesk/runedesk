@@ -180,6 +180,40 @@ fn openssh_can_be_a_jump_host() {
 
 #[test]
 #[ignore = "needs the server that openssh.sh starts"]
+fn openssh_runs_the_first_command_in_the_chosen_folder() {
+    let temporary = tempfile::tempdir().unwrap();
+    let odd = temporary.path().join("Joe's work");
+    fs::create_dir(&odd).unwrap();
+    let home = PathBuf::from(variable("HOME"));
+    let below = tempfile::tempdir_in(&home).unwrap();
+    let relative = below.path().strip_prefix(&home).unwrap();
+    for (folder, name) in [
+        (odd.as_path(), odd.display().to_string()),
+        (below.path(), format!("~/{}", relative.display())),
+    ] {
+        fs::write(folder.join("marker.txt"), "started in the right folder\n").unwrap();
+        let mut client = Client::new();
+        let mut fields = fields(Protocol::Ssh);
+        fields.working_directory = Some(name);
+        fields.ssh.as_mut().unwrap().startup_command = Some("cat marker.txt".into());
+        let session = client.save(fields, SecretChange::Keep);
+        let mut attempt = client.connect(&session);
+        client.offer(&mut attempt);
+        client.send(&attempt, Input::Trust(true));
+        client.opened(&mut attempt);
+        attempt.wait_for("started in the right folder");
+        client.send(&attempt, Input::Follow(true));
+        let expected = Place::Here(on_server(&folder.canonicalize().unwrap()));
+        until("the files can follow the first folder", || {
+            (attempt.terminal.lock().place() == expected).then_some(())
+        });
+        client.connections.close(attempt.connection);
+        client.expect_no_tasks();
+    }
+}
+
+#[test]
+#[ignore = "needs the server that openssh.sh starts"]
 fn openssh_has_a_shell_and_files_on_one_connection() {
     let mut client = Client::new();
     let attempt = sign_in(&mut client, Protocol::Ssh);

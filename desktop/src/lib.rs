@@ -26,4 +26,5 @@ pub mod trust;
 pub mod ui;
 pub mod updates;
 pub mod vault;
+mod working_directory;
 pub mod workspace;

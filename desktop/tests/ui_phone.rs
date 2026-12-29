@@ -505,6 +505,7 @@ fn wide_scenes() -> Vec<Scene> {
         ("small-form", small, |desktop| {
             desktop.click("New");
             desktop.click("Key file");
+            desktop.fill("Start in folder", "~/my work");
             desktop.click("More options");
         }),
     ]

@@ -3,6 +3,7 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::panic::resume_unwind;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
@@ -18,6 +19,7 @@ use crate::attempt::{ANSWERS_WAITING, Report, announce};
 use crate::platform::{paths, shell};
 use crate::runtime::{Connect, Input, Progress};
 use crate::terminal::{GridSize, SharedTerminal};
+use crate::working_directory;
 
 /// How much output is shown at once, so the window and the keyboard never wait long.
 const PIECE: usize = 32 * 1024;
@@ -86,22 +88,43 @@ impl Drop for ToShell {
     }
 }
 
+fn start_in(chosen: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(name) = chosen else { return Ok(paths::home()) };
+    let folder = working_directory::local(name)?;
+    // On Unix the terminal library ignores a failed change of folder.
+    let check = if cfg!(unix) { folder.join(".") } else { folder.clone() };
+    match check.metadata() {
+        Ok(info) if info.is_dir() => Ok(Some(folder)),
+        Ok(_) => Err("That is not a folder.".to_owned()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err("The folder does not exist.".to_owned())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 fn serve(connect: Connect, poller: &Arc<Poller>, orders: &mpsc::Receiver<Input>, report: Report) {
     let Connect { target, terminal, .. } = connect;
     let program = target.session.fields.program.as_deref();
+    let chosen = target.session.fields.working_directory.as_deref();
+    let failed = |reason: String| {
+        let program = program.unwrap_or(shell::USUAL);
+        let place = chosen.map(|name| format!(" in “{name}”")).unwrap_or_default();
+        report(Progress::Failed(format!("Could not start {program}{place}: {reason}")));
+    };
     let size = terminal.lock().size();
     let options = Options {
         shell: shell::command(program),
-        working_directory: paths::home(),
+        working_directory: match start_in(chosen) {
+            Ok(folder) => folder,
+            Err(reason) => return failed(reason),
+        },
         env: shell::environment(),
         ..Options::default()
     };
     let pty = match tty::new(&options, window_size(size), 0) {
         Ok(pty) => pty,
-        Err(error) => {
-            let program = program.unwrap_or(shell::USUAL);
-            return report(Progress::Failed(format!("Could not start {program}: {error}")));
-        }
+        Err(error) => return failed(error.to_string()),
     };
     report(Progress::Opened);
     let mut shell = Shell { pty, terminal, report, size, unread: Vec::new() };

@@ -8,6 +8,7 @@ use egui::Key;
 use egui_kittest::kittest::Queryable;
 use harness::{CTRL, Desktop, Options, Scene, draw};
 use runedesk::model::{Protocol, SessionDraft};
+use runedesk::platform::files::Pick;
 use runedesk::runtime::Progress;
 use runedesk::store::Store;
 
@@ -48,6 +49,7 @@ fn a_terminal_on_this_computer_opens_in_a_new_tab_without_being_saved() {
     let connect = desktop.connects().remove(0);
     assert_eq!(connect.target.session.fields.protocol, Protocol::Local);
     assert_eq!(connect.target.session.fields.program, None, "the usual shell");
+    assert_eq!(connect.target.session.fields.working_directory, None);
     assert!(desktop.shows("Starting Local terminal…"));
 
     desktop.report(&connect, Progress::Failed("synthetic".to_owned()));
@@ -118,6 +120,29 @@ fn the_form_asks_only_for_what_it_needs() {
     let sessions = desktop.saved().sessions;
     let fields = &sessions.iter().find(|it| it.fields.name == "tools").unwrap().fields;
     assert_eq!((fields.protocol, fields.host.as_str()), (Protocol::Local, ""));
+}
+
+#[test]
+fn a_local_folder_can_be_chosen_before_it_is_there() {
+    let mut desktop = Desktop::new(Options::default());
+    desktop.press_with(CTRL, Key::N);
+    desktop.type_text("tools");
+    desktop.fill("Start in folder", "~/server");
+    desktop.click("Local");
+    assert_eq!(desktop.value("Start in folder").as_deref(), Some(""));
+    desktop.fill("Start in folder", "relative");
+    desktop.click("Save & open");
+    assert!(desktop.shows("Enter a full path"));
+    assert!(desktop.connects().is_empty());
+    let folder = desktop.home().join("work here");
+    desktop.click("Browse…");
+    assert_eq!(desktop.choose_own(Some(&folder)), Pick::WorkingDirectory);
+    assert!(!desktop.shows("Enter a full path"));
+    assert_eq!(desktop.value("Start in folder").as_deref(), folder.to_str());
+    desktop.click("Save & open");
+    desktop.wait_for("Close tools");
+    let connect = desktop.connects().remove(0);
+    assert_eq!(connect.target.session.fields.working_directory.as_deref(), folder.to_str());
 }
 
 #[test]

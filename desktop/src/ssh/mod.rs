@@ -38,6 +38,7 @@ use crate::librarian::Desk;
 use crate::platform::security_key::Sign;
 use crate::runtime::{Connect, Input, Progress};
 use crate::terminal::{GridSize, SharedTerminal, input};
+use crate::working_directory;
 use crate::workspace::Question;
 use folder::Destination;
 use forward::Routes;
@@ -131,6 +132,7 @@ impl Link {
 struct Shell {
     channel: Channel<Msg>,
     size: GridSize,
+    cd: Option<String>,
     startup: Option<Vec<u8>>,
 }
 
@@ -321,10 +323,16 @@ impl Attempt {
         if !self.server(granted(&mut channel, greeting)).await? {
             return Err(Stop::because("The server refused to start a shell."));
         }
-        let options = self.connect.target.session.fields.ssh.as_ref();
-        let startup = options.and_then(|ssh| ssh.startup_command.as_deref());
+        let fields = &self.connect.target.session.fields;
+        let cd = fields
+            .working_directory
+            .as_deref()
+            .map(working_directory::go_to)
+            .transpose()
+            .map_err(Stop::because)?;
+        let startup = fields.ssh.as_ref().and_then(|ssh| ssh.startup_command.as_deref());
         let startup = startup.map(|it| input::paste(&format!("{it}\n"), Default::default()));
-        Ok(Shell { channel, size, startup })
+        Ok(Shell { channel, size, cd, startup })
     }
 
     /// Passes output and input along until the session is over. `printed` hears of
@@ -386,6 +394,11 @@ impl Attempt {
             let mut unfinished_update: Option<Instant> = None;
             // The pane may have changed while the shell was opening.
             follow_size();
+            if let Some(cd) = shell.cd {
+                // A complete command that cannot take the shell to another computer.
+                terminal.lock().note_command();
+                push(Outgoing::Bytes(cd.into_bytes()));
+            }
             if let Some(command) = shell.startup {
                 terminal.lock().note_input(&command);
                 push(Outgoing::Bytes(command));

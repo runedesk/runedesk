@@ -175,6 +175,62 @@ fn a_session_for_files_is_saved_as_its_form_says() {
 }
 
 #[test]
+fn a_terminal_can_start_in_a_folder_on_the_server() {
+    let mut desktop = Desktop::new(Options::default());
+    desktop.press_with(CTRL, Key::N);
+    desktop.type_text("tools");
+    desktop.fill("Host", "tools.example");
+    desktop.fill("Username", "dev");
+    desktop.click("Local");
+    desktop.fill("Start in folder", "~/local");
+    desktop.click("SSH");
+    assert_eq!(desktop.value("Start in folder").as_deref(), Some(""));
+    assert!(!desktop.shows("Browse…"));
+    desktop.fill("Start in folder", "relative");
+    desktop.click("Save");
+    assert!(desktop.shows("Start the path with /"));
+    desktop.replace("Start in folder", r"/srv\app");
+    desktop.click("Save");
+    assert!(desktop.shows("without backslashes or control characters"));
+    let folder = "~/Joe's $work";
+    desktop.replace("Start in folder", folder);
+    desktop.click("More options");
+    desktop.fill("Folder", "Builds");
+    desktop.fill("Command to run after connecting", "pwd");
+    desktop.press_with(CTRL, Key::Enter);
+    desktop.wait_for("Close tools");
+    let first = desktop.connects().remove(0);
+    let fields = &first.target.session.fields;
+    assert_eq!(fields.folder.as_deref(), Some("Builds"));
+    assert_eq!(fields.working_directory.as_deref(), Some(folder));
+    assert_eq!(fields.ssh.as_ref().unwrap().startup_command.as_deref(), Some("pwd"));
+
+    desktop.report(&first, Progress::Opened);
+    desktop.press_with(CTRL, Key::K);
+    desktop.type_text("duplicate");
+    desktop.press(Key::Enter);
+    let copy = desktop.connects().remove(1);
+    assert_eq!(copy.target.session.fields.working_directory.as_deref(), Some(folder));
+    desktop.click("Sessions");
+    desktop.fill("Search sessions or commands", "$work");
+    assert_eq!(desktop.listed(), ["tools"]);
+    desktop.focus_list();
+    desktop.press(Key::E);
+    assert_eq!(desktop.value("Start in folder").as_deref(), Some(folder));
+    for protocol in ["SFTP", "RDP"] {
+        desktop.click(protocol);
+        assert!(!desktop.shows("Start in folder"));
+    }
+    desktop.click("Save");
+    desktop.wait_until_saved("only the folder in the list", |library| {
+        let fields = &library.session(&first.target.session.id).unwrap().fields;
+        fields.protocol == Protocol::Rdp
+            && fields.working_directory.is_none()
+            && fields.folder.as_deref() == Some("Builds")
+    });
+}
+
+#[test]
 fn save_and_connect_waits_until_the_profile_is_saved() {
     let mut desktop = Desktop::new(Options::default());
     desktop.press_with(CTRL, Key::N);

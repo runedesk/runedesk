@@ -14,6 +14,10 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - Deleting a folder keeps its sessions. They stay in the list without a folder. RuneDesk asks first, except for an empty one.
 - A search, a filter or **Recently used** shows one list of sessions without folders, and then nothing can be dragged.
 - **The + behind the last tab** opens the same search as Ctrl+K from any screen. A terminal on this computer is its first line, so + and Enter open one.
+- **Start in folder** is for SSH and Local sessions. It has nothing to do with the folder in the list. Leave it empty to start as usual. Changing the protocol clears it, because a path on this computer means something else on a server.
+- For SSH, use a path on the server, such as `/srv/app`, `~` or `~/my work`. RuneDesk types `cd` and Enter into each new shell, also in a copy of a tab and after a reconnect. It quotes the name as it does for **Follow the terminal**. The files follow the shell as usual.
+- **Command to run after connecting** comes next. If the folder is missing, the shell says so and the command still runs where the shell is.
+- An SFTP session has no shell, so it has no such field. **Start in folder** does not work on a Windows server whose shell is `cmd`. Use **Command to run after connecting** there.
 - **The right mouse button on a tab** offers Rename, Duplicate, Detach and Close. A phone has no Detach. A double click renames too. The name is of that one tab, is not saved, and goes when the tab closes. A copy opens right behind its tab, with a connection of its own and a number in its name. The search has Duplicate too.
 - **Show your sessions in a sidebar**, under Appearance in the settings, puts them on the left of an open session, as in RuneDesk 0.1. It is off to begin with, also after an import, because the tabs and Ctrl+K lead to every session without taking any room.
 - One click in the sidebar goes to a session or opens it. If the session has failed or ended, it connects again, as from the list. If it has several tabs that are equally alive, the one in front stays there. The folders are those of the list, so one that is closed here is closed there too. The dot shows the state of an open session.
@@ -257,7 +261,8 @@ What works, and how that is known. The test server is the one from the IronRDP p
 - **Local terminal** is the first line behind the + in the tabs. The search finds it too. Each one opens in a tab of its own, and nothing is saved.
 - On Windows it starts PowerShell 7, or Windows PowerShell if that is not installed. On Linux it starts the shell of the account.
 - For another program there is the protocol **Local** in the form of a session. **Program** there takes a program or a whole command line, such as `wsl -d Debian`. It is then a session like any other, with a folder and a star.
-- It starts in the home folder, with the rights that RuneDesk has.
+- It starts in the home folder, with the rights that RuneDesk has. A saved session can start the shell or program in another folder. Choose it with **Browse…** or enter a full path. Here too, `~` means the home folder.
+- RuneDesk only checks that the folder is there when the terminal opens. A drive may come later. If the folder is missing, the tab names it and nothing starts.
 - The end of the shell leaves its output in the tab, with **Start again**. Closing the tab ends the shell.
 - It has no files, forwards or statistics, because there is no server.
 - RuneDesk 0.1 has no such sessions, so a file from it that holds one is refused like any other unknown protocol.

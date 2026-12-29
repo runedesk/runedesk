@@ -21,6 +21,7 @@ use crate::attempt::{Report, announce};
 use crate::files::{Answer as Outcome, RemotePath, Ticket};
 use crate::runtime::Progress;
 use crate::terminal::{Lookup, SharedTerminal};
+use crate::working_directory;
 
 /// How long after some output the shell should be done with a command.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -232,12 +233,8 @@ impl Shell<'_> {
     }
 }
 
-/// `cd`, as every shell understands it. Many shells keep a command out of their history
-/// if it starts with a space.
 fn go_to(folder: &RemotePath) -> Option<String> {
-    // Not all shells agree on what a backslash means between quotes.
-    let name = folder.exact().filter(|name| !name.contains('\\'))?;
-    Some(format!(" cd '{}'\r", name.replace('\'', r"'\''")))
+    working_directory::go_to(folder.exact()?).ok()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -305,6 +302,8 @@ mod tests {
             ("/srv/www", " cd '/srv/www'\r"),
             ("/srv/a b; $(reboot) `x` !y", " cd '/srv/a b; $(reboot) `x` !y'\r"),
             ("/srv/Joe's", " cd '/srv/Joe'\\''s'\r"),
+            ("~", " cd ~\r"),
+            ("~/Joe's $work", " cd ~/'Joe'\\''s $work'\r"),
         ] {
             assert_eq!(typed(folder.as_bytes()).as_deref(), Some(command));
         }

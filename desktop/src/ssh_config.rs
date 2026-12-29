@@ -330,6 +330,7 @@ impl ConfigHost {
             ssh: Some(ssh).filter(|ssh| *ssh != SshOptions::default()),
             rdp: None,
             program: None,
+            working_directory: None,
             through: None,
         }
     }

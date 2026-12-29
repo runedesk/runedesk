@@ -105,6 +105,7 @@ fn rank(session: &Session, words: &[String]) -> Option<Rank> {
     };
     let mut others = vec![place.to_lowercase()];
     others.extend(fields.username.iter().chain(&fields.folder).map(|text| text.to_lowercase()));
+    others.extend(fields.working_directory.iter().map(|path| path.to_lowercase()));
     others.extend(fields.tags.iter().map(|tag| tag.to_lowercase()));
 
     let (mut worst, mut outside_name) = (None, false);

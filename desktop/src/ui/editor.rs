@@ -167,6 +167,13 @@ impl Editor {
         self.draft.fields.rdp.get_or_insert_default().shared_folder = Some(path);
     }
 
+    pub fn picked_working_directory(&mut self, path: String) {
+        if self.draft.fields.protocol == Protocol::Local {
+            self.draft.fields.working_directory = Some(path);
+            self.errors.retain(|error| error.field != Field::WorkingDirectory);
+        }
+    }
+
     /// Signs in with a shared login that was just saved, if that can work.
     pub fn use_login(&mut self, id: &CredentialId, kind: CredentialKind) {
         let fields = &mut self.draft.fields;
@@ -335,6 +342,13 @@ impl Editor {
             Field::Port => ("Port", ""),
             Field::Username => ("Username", "dev"),
             Field::KeyPath => ("Private key file", "~/.ssh/id_ed25519"),
+            Field::WorkingDirectory => {
+                let hint = match self.draft.fields.protocol {
+                    Protocol::Ssh => "Home folder on the server",
+                    _ => "Home folder on this computer",
+                };
+                ("Start in folder", hint)
+            }
             Field::AuthMethod | Field::Credential => unreachable!("not text fields"),
         };
         let problem = self.problem(field);
@@ -377,6 +391,18 @@ impl Editor {
             widgets::note(ui, shell::EXAMPLES);
         } else {
             self.server(ui, scene);
+        }
+        if protocol.has_terminal() {
+            let mut folder = |ui: &mut Ui| {
+                self.text(ui, Field::WorkingDirectory, |editor| {
+                    editor.draft.fields.working_directory.get_or_insert_default()
+                });
+            };
+            if protocol == Protocol::Local && !scene.is_phone {
+                with_picker(ui, scene, Pick::WorkingDirectory, folder);
+            } else {
+                folder(ui);
+            }
         }
         self.more_options(ui, scene);
     }

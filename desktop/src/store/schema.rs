@@ -171,6 +171,7 @@ ALTER TABLE sessions ADD COLUMN through TEXT
     REFERENCES sessions (id) DEFERRABLE INITIALLY DEFERRED;
 CREATE INDEX sessions_by_jump_host ON sessions (through);
 ",
+    "ALTER TABLE sessions ADD COLUMN working_directory TEXT;",
 ];
 
 const BACKUPS_KEPT: usize = 5;
@@ -522,8 +523,33 @@ mod tests {
 
         let upgraded = open(&path, MIGRATIONS, 2).unwrap();
         let mut after = values(&upgraded);
-        after.retain(|(name, _)| !["program", "through"].contains(&name.as_str()));
+        after.retain(|(name, _)| {
+            !["program", "through", "working_directory"].contains(&name.as_str())
+        });
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn an_older_session_keeps_its_program_and_can_choose_a_starting_folder() {
+        use crate::store::Store;
+
+        let (_directory, path) = database();
+        let connection = open(&path, &MIGRATIONS[..9], 1).unwrap();
+        let insert = "INSERT INTO sessions (id, position, name, protocol, host, port,
+            auth_method, tags, favorite, created_at, updated_at, program)
+            VALUES ('tools', 0, 'Tools', 'Local', '', 0, 'password', '[]', 0, 1, 1, 'fish')";
+        connection.execute(insert, []).unwrap();
+        drop(connection);
+
+        let mut store = Store::open(&path, 2).unwrap();
+        let mut session = store.load().unwrap().sessions.remove(0);
+        assert_eq!(session.fields.program.as_deref(), Some("fish"));
+        assert_eq!(session.fields.working_directory, None);
+        session.fields.working_directory = Some("~/work here".into());
+        store.update_session(&session.id, &session.fields, 3).unwrap();
+        drop(store);
+        let library = Store::open(&path, 4).unwrap().load().unwrap();
+        assert_eq!(library.sessions[0].fields, session.fields);
     }
 
     #[test]

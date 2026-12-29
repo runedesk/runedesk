@@ -17,6 +17,7 @@ use runedesk::terminal::GridSize;
 #[cfg(windows)]
 mod commands {
     pub const SHELL: &str = "cmd /d";
+    pub const READ: &str = "cmd /d /c type marker.txt";
     /// Goes before a command that is to run without anybody typing it.
     pub const RUN: &str = "cmd /d /c ";
     /// Prints 40002, which is not in the command itself.
@@ -30,6 +31,7 @@ mod commands {
 #[cfg(not(windows))]
 mod commands {
     pub const SHELL: &str = "/bin/sh";
+    pub const READ: &str = "cat marker.txt";
     pub const RUN: &str = "";
     pub const SUM: &str = "echo $((40000+2))\r";
     pub const SIZE: &str = "stty size\r";
@@ -39,10 +41,15 @@ mod commands {
 }
 
 fn start(client: &mut Client, program: &str) -> Attempt {
+    start_in(client, program, None)
+}
+
+fn start_in(client: &mut Client, program: &str, folder: Option<&std::path::Path>) -> Attempt {
     let mut fields = SessionDraft::new().fields;
     fields.name = "here".to_owned();
     fields.protocol = Protocol::Local;
     fields.program = Some(program.to_owned());
+    fields.working_directory = folder.map(|path| path.to_str().unwrap().to_owned());
     let session = client.save(fields, SecretChange::Keep);
     client.connect(&session)
 }
@@ -51,6 +58,31 @@ fn shell(client: &mut Client) -> Attempt {
     let mut attempt = start(client, commands::SHELL);
     client.opened(&mut attempt);
     attempt
+}
+
+#[test]
+fn a_program_starts_in_the_chosen_folder() {
+    let mut client = Client::new();
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("work here");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("marker.txt"), "right place\n").unwrap();
+    let mut attempt = start_in(&mut client, commands::READ, Some(&folder));
+    client.opened(&mut attempt);
+    assert_eq!(client.next(&mut attempt), Progress::Ended(None));
+    assert!(attempt.text().contains("right place"), "{}", attempt.text());
+}
+
+#[test]
+fn a_missing_folder_is_named_and_the_shell_does_not_start_elsewhere() {
+    let mut client = Client::new();
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("not here");
+    let mut attempt = start_in(&mut client, commands::SHELL, Some(&folder));
+    let reason = client.failed(&mut attempt);
+    assert!(reason.starts_with("Could not start "), "{reason}");
+    assert!(reason.contains(folder.to_str().unwrap()), "{reason}");
+    assert!(reason.contains("does not exist"), "{reason}");
 }
 
 #[test]

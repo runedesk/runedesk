@@ -773,6 +773,26 @@ fn the_startup_command_is_typed_once_for_each_shell() {
 }
 
 #[test]
+fn the_shell_goes_to_its_folder_before_the_startup_command_each_time() {
+    let (server, mut client, _) = ready(Options::default());
+    let mut fields = Client::fields(&server);
+    fields.working_directory = Some("~/Joe's $work".into());
+    fields.ssh.get_or_insert_default().startup_command = Some("pwd".into());
+    let session = client.save(fields, SecretChange::Set(secret(PASSWORD)));
+    let mut attempt = client.connect(&session);
+    let first = " cd ~/'Joe'\\''s $work'\rpwd\r";
+    for count in 1..=2 {
+        if count == 2 {
+            attempt = client.retry(attempt);
+        }
+        client.opened(&mut attempt);
+        client.type_text(&attempt, "exit\r");
+        assert_eq!(client.next(&mut attempt), Progress::Ended(None));
+        assert_eq!(server.shells(), vec![format!("{first}exit\r"); count]);
+    }
+}
+
+#[test]
 fn a_server_that_takes_no_input_yet_does_not_hold_up_the_startup_command() {
     let (_server, mut client, _) = ready(Options { window: 0, ..Options::default() });
     let mut fields = Client::fields(&_server);

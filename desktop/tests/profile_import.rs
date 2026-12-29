@@ -74,6 +74,7 @@ fn session(id: &str, name: &str, protocol: Protocol, address: (&str, u16), at: i
             ssh: None,
             rdp: None,
             program: None,
+            working_directory: None,
             through: None,
         },
         forwards: Vec::new(),

@@ -17,8 +17,8 @@ pub enum Pick {
     LegacyProfile,
     SshConfig,
     KnownHosts,
-    /// This one is a folder.
     SharedFolder,
+    WorkingDirectory,
 }
 
 /// Which way a file goes that someone chooses here.
@@ -65,6 +65,7 @@ pub fn pick<W: HasWindowHandle + HasDisplayHandle>(window: &W, what: Pick, answe
         Pick::SshConfig => "Choose an SSH config file",
         Pick::KnownHosts => "Choose a known_hosts file",
         Pick::SharedFolder => "Choose a folder to share with the remote desktop",
+        Pick::WorkingDirectory => "Choose a folder to start in",
     };
     let mut dialog = rfd::FileDialog::new().set_title(title).set_parent(window);
     match what {
@@ -74,12 +75,12 @@ pub fn pick<W: HasWindowHandle + HasDisplayHandle>(window: &W, what: Pick, answe
                 dialog = dialog.set_directory(ssh);
             }
         }
-        Pick::SharedFolder => {}
+        Pick::SharedFolder | Pick::WorkingDirectory => {}
     }
     // The picker waits for the person, so it gets a thread of its own.
     std::thread::spawn(move || {
         answer(match what {
-            Pick::SharedFolder => dialog.pick_folder(),
+            Pick::SharedFolder | Pick::WorkingDirectory => dialog.pick_folder(),
             _ => dialog.pick_file(),
         });
     });

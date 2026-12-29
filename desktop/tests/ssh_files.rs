@@ -141,6 +141,24 @@ fn wait_for_place(attempt: &Attempt, place: &Place) {
 }
 
 #[test]
+fn the_first_folder_report_counts_after_an_automatic_change_of_folder() {
+    let (server, mut client, _) =
+        ready(Options { commands: Commands::Refuse, ..Options::default() });
+    let mut fields = Client::fields(&server);
+    fields.working_directory = Some("/srv/www".into());
+    let session = client.save(fields, SecretChange::Set(secret(PASSWORD)));
+    let mut attempt = client.connect(&session);
+    client.opened(&mut attempt);
+    attempt.wait_for("cd '/srv/www'");
+    assert!(!attempt.terminal.lock().has_unfinished_command());
+    // As on a server without /proc, the shell reports its folder with the prompt.
+    attempt.terminal.lock().feed(b"\x1b]7;file://build/srv/www\x07$ ");
+    client.send(&attempt, Input::Follow(true));
+    wait_for_place(&attempt, &Place::Here(path("/srv/www")));
+    assert_eq!(server.shells(), [" cd '/srv/www'\r"]);
+}
+
+#[test]
 fn the_folder_of_the_shell_is_looked_up_without_typing_into_it() {
     let answers = &["\x01/srv/www\n\0", "\x01\0", "\x01/tmp/a b;c\n\0", "\x01/etc\n\0"];
     let (server, client, attempt) =

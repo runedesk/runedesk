@@ -1455,6 +1455,11 @@ impl Windows {
                     editor.picked_folder(path.display().to_string());
                 }
             }
+            Pick::WorkingDirectory => {
+                if let Some(editor) = &mut self.screens.editor {
+                    editor.picked_working_directory(path.display().to_string());
+                }
+            }
             Pick::LegacyProfile => self.read_profile(path),
             Pick::SshConfig => self.read_config(path),
             Pick::KnownHosts => {
