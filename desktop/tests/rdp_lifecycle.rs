@@ -107,8 +107,15 @@ fn the_first_picture_is_there_when_the_session_opens() {
     assert_eq!(window.size, [1280, 800], "nobody has measured the pane");
     assert!(window.shows_quarters());
 
+    // On a busy computer, the first picture can arrive once more. That is over when
+    // something else is there.
+    server.paint(Rectangle { x: 300, y: 50, width: 10, height: 6, color: 0xFF_FFFF });
+    until("the first square is there", || {
+        window.look(&attempt.screen);
+        is_about(window.color(300, 50), 0xFF_FFFF).then_some(())
+    });
     server.paint(Rectangle { x: 100, y: 50, width: 10, height: 6, color: 0xFF_FFFF });
-    let change = until("the square is there", || window.look(&attempt.screen));
+    let change = until("the second square is there", || window.look(&attempt.screen));
     assert_eq!(change, ([100, 50], [10, 6]), "only what changed is new");
     assert!(is_about(window.color(100, 50), 0xFF_FFFF));
     assert!(is_about(window.color(109, 55), 0xFF_FFFF));
