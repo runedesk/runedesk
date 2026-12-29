@@ -1,16 +1,17 @@
 //! The two account gauges and the question about changing Claude Code.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{
-    Align2, Context, FontId, Label, Rect, RichText, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo,
-    vec2,
+    Align2, Context, FontId, Label, Rect, Response, RichText, Role, Sense, Ui, UiBuilder, Vec2,
+    WidgetInfo, vec2,
 };
 use fastframe_ui::{Button, Dialog, tokens};
 
 use super::{Measure, RING, ring};
 use crate::metrics::Sample;
-use crate::metrics::limits::{Claude, INTERVAL, Limit, Limits, Order, Reading};
+use crate::metrics::limits::{Account, Claude, INTERVAL, Limit, Limits, Order, Reading};
 use crate::runtime::Input;
 use crate::ui::{Action, Scene, settings, widgets};
 use crate::workspace::{ConnectionId, Tab};
@@ -43,7 +44,17 @@ enum Page {
 pub(super) struct Gauge {
     tool: Tool,
     limits: Limits,
+    account: Option<Arc<Account>>,
     offer: bool,
+}
+
+fn signed_in(account: &Account) -> String {
+    let mut line = format!("Signed in as {}", account.email);
+    if let Some(name) = &account.workspace {
+        line.push_str(" · ");
+        line.push_str(name);
+    }
+    line
 }
 
 impl Bar {
@@ -85,18 +96,29 @@ impl Bar {
         }
         let now = scene.now / 1000;
         let settings = &scene.library.settings;
-        match self.reading.claude {
-            Claude::Installed(limits) => {
-                tools.push(Gauge { tool: Tool::Claude, limits: limits.current(now), offer: false })
-            }
+        let claude = match self.reading.claude {
+            Claude::Installed(limits) => Some(limits.current(now)),
             Claude::Available if !settings.declined_claude.contains(&tab.session.id) => {
-                tools.push(Gauge { tool: Tool::Claude, limits: Limits::default(), offer: true });
+                Some(Limits::default())
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(limits) = claude {
+            tools.push(Gauge {
+                tool: Tool::Claude,
+                limits,
+                account: self.reading.claude_account.clone(),
+                offer: self.reading.claude == Claude::Available,
+            });
         }
         let limits = self.reading.codex.current(now);
         if limits.fullest().is_some() {
-            tools.push(Gauge { tool: Tool::Codex, limits, offer: false });
+            tools.push(Gauge {
+                tool: Tool::Codex,
+                limits,
+                account: self.reading.codex_account.clone(),
+                offer: false,
+            });
         }
         tools
     }
@@ -147,6 +169,9 @@ impl Bar {
         };
         Dialog::new("usage").title(title).width(470.0).footer(buttons).show(ctx, &mut open, |ui| {
             widgets::ignore_held_keys(ui);
+            if install && let Some(account) = &self.reading.claude_account {
+                ui.add(Label::new(signed_in(account)).wrap());
+            }
             ui.label(format!("On {} for this SSH account, in ~/.claude", tab.session.fields.host));
             if install {
                 ui.label(PLANS);
@@ -218,7 +243,7 @@ impl Bar {
             if enabled && (group.inner || group.response.clicked()) {
                 self.page = Some(gauge.open());
             }
-            group.response.on_hover_text(gauge.details(ui.ctx(), scene));
+            gauge.tooltip(group.response, scene);
             ui.add_space(6.0);
         }
     }
@@ -235,7 +260,6 @@ impl Bar {
         ui.spacing_mut().item_spacing.x = 0.0;
         let width = ui.available_width() / (3 + tools.len()) as f32;
         let now = scene.now / 1000;
-        let ctx = ui.ctx().clone();
         let mut paint =
             |name: &str, share: Option<f32>, measure: Measure, old: bool, tool: Option<&Gauge>| {
                 let sense = if tool.is_some() { Sense::click() } else { Sense::CLICK };
@@ -285,7 +309,7 @@ impl Bar {
             if response.clicked() && gauge.enabled(self.waiting) {
                 self.page = Some(gauge.open());
             }
-            response.on_hover_text(gauge.details(&ctx, scene));
+            gauge.tooltip(response, scene);
         }
         toggle
     }
@@ -317,7 +341,7 @@ impl Gauge {
             })
             .show(ctx, &mut open, |ui| {
                 widgets::ignore_held_keys(ui);
-                ui.label(self.details(ctx, scene));
+                ui.add(Label::new(self.details(ctx, scene)).wrap());
             });
         if remove {
             Some(Page::Remove)
@@ -346,7 +370,25 @@ impl Gauge {
             .filter_map(|(name, limit)| Some((name, limit?)))
     }
 
+    fn tooltip(&self, response: Response, scene: &Scene) {
+        let details = self.details(&response.ctx, scene);
+        // The usual tooltip can be wider than a phone. Leave room for its frame.
+        let width = response.ctx.content_rect().width() - 32.0;
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width.min(width));
+            ui.add(Label::new(details).wrap());
+        });
+    }
+
     fn details(&self, ctx: &Context, scene: &Scene) -> String {
+        let usage = self.usage(ctx, scene);
+        match &self.account {
+            Some(account) => format!("{}\n{usage}", signed_in(account)),
+            None => usage,
+        }
+    }
+
+    fn usage(&self, ctx: &Context, scene: &Scene) -> String {
         let now = scene.now / 1000;
         if self.offer {
             return "Set up Claude Code usage".into();

@@ -262,6 +262,7 @@ fn terminal(ui: &mut Ui, settings: &mut Settings, fonts: &Fonts) {
             ui,
             Toggle::new(&mut settings.show_usage, "Show Claude and Codex usage"),
             "Every five minutes while the bar is in sight. Codex uses its own login. \
+             Point at a gauge or tap it to see the account on the server. \
              Turn this off and on again to offer Claude Code setup in all sessions.",
         );
     });

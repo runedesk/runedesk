@@ -22,7 +22,7 @@ use client::{Attempt, Client, until};
 use runedesk::files::{Answer, Contents, Kind, RemotePath, Ticket, Work};
 use runedesk::forward::State;
 use runedesk::librarian::SecretChange;
-use runedesk::metrics::limits::{Claude, Limits, Order, Reading};
+use runedesk::metrics::limits::{Claude, Limits, Order};
 use runedesk::metrics::{Report, Sample};
 use runedesk::model::{
     AuthMethod, ForwardDirection, Protocol, SessionDraft, SessionFields, SshOptions,
@@ -368,10 +368,16 @@ fn linux_says_how_busy_it_is() {
 fn usage_comes_from_both_tools_and_the_setup_leaves_nothing_behind() {
     let home = PathBuf::from(variable("HOME"));
     let (claude, codex, bin) = (home.join(".claude"), home.join(".codex"), home.join(".local/bin"));
-    assert!(!claude.exists() && !codex.exists(), "somebody uses them here");
+    let account = home.join(".claude.json");
+    assert!(!claude.exists() && !codex.exists() && !account.exists(), "somebody uses them here");
     fs::create_dir(&claude).unwrap();
     fs::create_dir(&codex).unwrap();
     fs::create_dir_all(&bin).unwrap();
+    let profile = serde_json::json!({"oauthAccount":{
+        "emailAddress":"jane@acme.example", "organizationName":"Acme",
+        "organizationType":"claude_enterprise"
+    }});
+    fs::write(&account, format!("{profile:#}")).unwrap();
     // Codex answers one question after another, and stays until nobody asks any more.
     let answers = r#"#!/bin/sh
 [ "$1" = app-server ] || exit 1
@@ -381,6 +387,8 @@ read -r _ && read -r _ && echo '{"id":1,"result":{"rateLimits":{
     "primary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":'$soon'},
     "secondary":{"usedPercent":34.5,"windowDurationMins":300,"resetsAt":'$soon'}}}}' | tr -d '\n'
 echo
+read -r question && [ "$question" = '{"id":2,"method":"account/read","params":{}}' ] || exit 1
+echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"dev@example.com","workspaceName":"Lab"}}}'
 cat > /dev/null
 "#;
     for (name, program) in [("claude", "#!/bin/sh\n"), ("codex", answers)] {
@@ -412,13 +420,19 @@ cat > /dev/null
         client.send(&attempt, Input::Usage(Order::Stop));
         client.send(&attempt, Input::Usage(Order::Start));
         let Report::Limits(reading) = next("the limits") else { panic!() };
+        let jane = reading.claude_account.as_ref().unwrap();
+        assert_eq!(jane.email, "jane@acme.example");
+        assert_eq!(jane.workspace.as_deref(), Some("Acme"));
+        let dev = reading.codex_account.as_ref().unwrap();
+        assert_eq!(dev.email, "dev@example.com");
+        assert_eq!(dev.workspace.as_deref(), Some("Lab"));
         reading
     };
     let shares = |limits: Limits| {
         (limits.five_hours.map(|limit| limit.percent), limits.week.map(|limit| limit.percent))
     };
-    let Reading { claude: offer, codex: limits } = look();
-    assert_eq!((offer, shares(limits)), (Claude::Available, (Some(34.5), Some(12.0))));
+    let first = look();
+    assert_eq!((first.claude, shares(first.codex)), (Claude::Available, (Some(34.5), Some(12.0))));
 
     client.send(&attempt, Input::Usage(Order::Install));
     assert_eq!(next("it is set up"), Report::Claude(Ok(true)));
@@ -447,6 +461,8 @@ cat > /dev/null
     assert_eq!(fs::read_to_string(&settings).unwrap(), before);
     assert_eq!(fs::metadata(&settings).unwrap().permissions().mode() & 0o777, 0o640);
     assert_eq!(client::files::names_in(&claude), ["settings.json"]);
+    assert_eq!(fs::read_to_string(&account).unwrap(), format!("{profile:#}"));
+    fs::remove_file(account).unwrap();
     for folder in [claude, codex] {
         fs::remove_dir_all(folder).unwrap();
     }

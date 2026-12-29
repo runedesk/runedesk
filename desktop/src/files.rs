@@ -177,7 +177,7 @@ pub fn readable(bytes: &[u8]) -> String {
 
 /// Whether a character changes the order in which others are shown, starts
 /// another line or cannot be seen.
-fn is_misleading(character: char) -> bool {
+pub(crate) fn is_misleading(character: char) -> bool {
     matches!(
         character,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'

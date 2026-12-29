@@ -212,7 +212,11 @@ fn statistics_end_with_the_connection() {
 
 #[test]
 fn usage_has_its_own_short_channel_and_only_while_wanted() {
-    let replies = &["C\nR\n", "I\n", "D - - - - - -\n"];
+    let replies = &[
+        "C\nClaude [\"jane\\u0040acme.example\",\"Acme\"]\nR\n",
+        "I\n",
+        "D - - - - - -\nCodex [\"dev@example.com\",null]\n",
+    ];
     let (server, client, attempt) =
         open(Options { commands: Commands::Say(replies), ..Options::default() });
     let usage = |order| client.send(&attempt, Input::Usage(order));
@@ -231,11 +235,49 @@ fn usage_has_its_own_short_channel_and_only_while_wanted() {
                 .nth(count - 1)
         });
         assert_eq!(reading.claude, Claude::Available);
+        let claude = reading.claude_account.unwrap();
+        assert_eq!(claude.email, "jane@acme.example");
+        assert_eq!(claude.workspace.as_deref(), Some("Acme"));
         assert_eq!(reading.codex.fullest(), None);
+        let codex = reading.codex_account.unwrap();
+        assert_eq!(codex.email, "dev@example.com");
+        assert_eq!(codex.workspace, None);
         usage(Order::Stop);
         assert_eq!(server.seen.lock().unwrap().asked, vec![3; count]);
     }
     assert_eq!(server.disk.lock().unwrap().channels, 0);
+}
+
+#[test]
+fn an_early_bad_or_missing_account_cannot_hold_up_the_limits() {
+    const START: &str = "A\nClaude [\"me@example.com\",\"\\u202e\"]\nR\n";
+    for (replies, expected) in [
+        (
+            &[START, "I\n", "Codex [\"dev@example.com\",\"Lab\"]\nD - - - - - -\n"],
+            Some("dev@example.com"),
+        ),
+        (&[START, "I\n", "Codex [\"bad\\n@example.com\",null]\nD - - - - - -\n"], None),
+        (&[START, "I\n", "D - - - - - -\nCodex null\n"], None),
+        (&[START, "I\n", "D - - - - - -\n"], None),
+    ] {
+        let (_server, client, attempt) =
+            open(Options { commands: Commands::Say(replies), ..Options::default() });
+        let start = Instant::now();
+        client.send(&attempt, Input::Usage(Order::Start));
+        let reading = until("both readings", || {
+            reports(&client, &attempt).into_iter().find_map(|report| match report {
+                Report::Limits(reading) => Some(reading),
+                _ => None,
+            })
+        });
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+        assert_eq!(reading.claude, Claude::Installed(Default::default()));
+        let claude = reading.claude_account.unwrap();
+        assert_eq!(claude.email, "me@example.com");
+        assert_eq!(claude.workspace, None);
+        assert!(reading.codex.measured > 0);
+        assert_eq!(reading.codex_account.as_ref().map(|a| a.email.as_str()), expected);
+    }
 }
 
 #[test]

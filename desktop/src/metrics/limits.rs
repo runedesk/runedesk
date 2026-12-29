@@ -1,5 +1,7 @@
 //! Account limits, measured in percent. All times here are Unix seconds.
 
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -12,10 +14,24 @@ pub enum Order {
     Remove,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
     pub claude: Claude,
     pub codex: Limits,
+    pub claude_account: Option<Arc<Account>>,
+    pub codex_account: Option<Arc<Account>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Account {
+    pub email: String,
+    pub workspace: Option<String>,
+}
+
+impl fmt::Debug for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Account(hidden)")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

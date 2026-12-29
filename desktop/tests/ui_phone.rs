@@ -416,7 +416,7 @@ fn an_ssh_config_comes_from_the_files_of_the_phone() {
 #[test]
 fn both_tools_fit_beside_the_server_on_a_small_phone() {
     use runedesk::metrics::Report;
-    use runedesk::metrics::limits::{Claude, Limit, Limits, Reading};
+    use runedesk::metrics::limits::{Account, Claude, Limit, Limits, Reading};
 
     let mut desktop = Desktop::new(Options {
         prepare: Box::new(|store| {
@@ -438,7 +438,16 @@ fn both_tools_fit_beside_the_server_on_a_small_phone() {
         week: Some(Limit { percent: 100.0, reset: now + 1500 }),
         ..codex
     });
-    desktop.report(&connect, Progress::Metrics(Report::Limits(Reading { claude, codex })));
+    let email = format!("{}@example.com", "w".repeat(242));
+    let workspace = "W".repeat(100);
+    let signed_in = format!("Signed in as {email} · {workspace}");
+    let reading = Reading {
+        claude,
+        codex,
+        codex_account: Some(Account { email, workspace: Some(workspace) }.into()),
+        ..Reading::default()
+    };
+    desktop.report(&connect, Progress::Metrics(Report::Limits(reading)));
     assert!(desktop.paints("Claude") && desktop.paints("Codex"));
     assert!(desktop.paints("100% old") && desktop.paints("97%"));
     assert!(!desktop.paints("12%"));
@@ -454,7 +463,18 @@ fn both_tools_fit_beside_the_server_on_a_small_phone() {
     assert!(count >= 6, "five gauges and the button");
 
     let codex = desktop.place("Codex 97%").center();
+    let fits = |desktop: &Desktop| {
+        assert!(desktop.paints(&signed_in));
+        let area = desktop.window.get_by_label_contains("Signed in as").rect();
+        assert!(area.left() >= 0.0 && area.right() <= SMALL.x, "{area}");
+        assert!(area.top() >= TOP && area.bottom() <= SMALL.y - BOTTOM, "{area}");
+        assert!(area.height() > 100.0, "the long account wraps: {area}");
+    };
+    desktop.window.hover_at(codex);
+    desktop.rest();
+    fits(&desktop);
     tap(&mut desktop, codex);
+    fits(&desktop);
     assert!(desktop.paints("Codex usage") && desktop.paints("Just now"));
     assert!(desktop.paints("97.0% used") && desktop.paints("12.0% used"));
     assert!(!desktop.paints("Remove setup"));

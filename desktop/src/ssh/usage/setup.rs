@@ -79,6 +79,16 @@ fn script(previous: &str) -> String {
         .replace("@limits@", FILTER)
 }
 
+#[test]
+fn the_status_line_is_still_the_one_installed_by_0_2_6_through_0_2_10() {
+    use sha2::{Digest, Sha256};
+
+    // Undo compares every byte. Teach previous() to recognise the old script
+    // as well before changing either status.sh or limits.awk.
+    let hash: String = Sha256::digest(script("")).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hash, "fc8f332017780eef9519bf6c8e4a127e2b329d44831109ac280f8d85465f8072");
+}
+
 fn status(previous: &str) -> Result<String, &'static str> {
     if previous.is_empty() {
         return Ok(serde_json::json!({"type": "command", "command": COMMAND}).to_string());

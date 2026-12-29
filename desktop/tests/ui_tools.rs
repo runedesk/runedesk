@@ -9,7 +9,7 @@ use egui::{Key, Modifiers, Role, Vec2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use harness::{CTRL, Desktop, Options, Scene};
 use runedesk::forward::{Order, State};
-use runedesk::metrics::limits::{Claude, Limit, Limits, Order as UsageOrder, Reading};
+use runedesk::metrics::limits::{Account, Claude, Limit, Limits, Order as UsageOrder, Reading};
 use runedesk::metrics::{Report, Sample, Usage};
 use runedesk::model::{ForwardDirection, ForwardId, ForwardRule, SessionId, Theme};
 use runedesk::platform::paths::AppPaths;
@@ -699,6 +699,69 @@ fn with_usage() -> Options {
     }
 }
 
+fn hover_gauge(desktop: &mut Desktop, name: &str) {
+    let point = desktop.window.get_by_label(name).rect().center();
+    desktop.window.hover_at(point);
+    desktop.rest();
+}
+
+#[test]
+fn the_account_follows_the_gauge_even_while_its_window_is_open() {
+    let mut desktop = Desktop::new(with_usage());
+    let shell = Shell::open(&mut desktop);
+    let mut reading = Reading {
+        claude_account: Some(
+            Account { email: "jane@acme.example".into(), workspace: Some("Acme".into()) }.into(),
+        ),
+        codex_account: Some(Account { email: "dev@example.com".into(), workspace: None }.into()),
+        ..Reading::default()
+    };
+    shell.sends(&mut desktop, Report::Limits(reading.clone()));
+    assert!(!desktop.shows("Claude") && !desktop.shows("Codex"));
+    reading.claude = Claude::Available;
+    shell.sends(&mut desktop, Report::Limits(reading.clone()));
+    assert!(!desktop.paints("Signed in as"));
+    hover_gauge(&mut desktop, "Set up Claude");
+    let jane = "Signed in as jane@acme.example · Acme";
+    assert!(desktop.paints(&format!("{jane}\nSet up Claude Code usage")));
+    desktop.click("Set up Claude");
+    assert!(desktop.paints(jane));
+    desktop.click("Cancel");
+
+    reading.claude = Claude::Installed(Limits::default());
+    shell.sends(&mut desktop, Report::Limits(reading.clone()));
+    hover_gauge(&mut desktop, "Claude");
+    assert!(desktop.paints(&format!("{jane}\nClaude Code reports limits only")));
+    desktop.click("Claude");
+    assert!(desktop.paints(jane) && desktop.paints("Pro and Max"));
+    desktop.click("Close");
+
+    let now = harness::NOW / 1000;
+    reading.codex = Limits {
+        measured: now,
+        five_hours: Some(Limit { percent: 30.0, reset: now + 900 }),
+        week: None,
+    };
+    reading.claude = Claude::Installed(reading.codex);
+    shell.sends(&mut desktop, Report::Limits(reading.clone()));
+    hover_gauge(&mut desktop, "Claude");
+    assert!(desktop.paints(&format!("{jane}\n5 hours")));
+    hover_gauge(&mut desktop, "Codex");
+    let dev = "Signed in as dev@example.com\n5 hours";
+    assert!(desktop.paints(dev) && !desktop.paints(jane));
+    desktop.click("Codex");
+    assert!(desktop.paints(dev));
+    reading.codex_account = reading.claude_account.take();
+    shell.sends(&mut desktop, Report::Limits(reading.clone()));
+    assert!(desktop.paints(jane) && !desktop.paints("dev@example.com"));
+    reading.codex_account = None;
+    shell.sends(&mut desktop, Report::Limits(reading));
+    assert!(!desktop.paints("Signed in as") && desktop.paints("30.0% used"));
+    desktop.click("Close");
+    hover_gauge(&mut desktop, "Codex");
+    assert!(!desktop.paints("Signed in as") && desktop.paints("30.0% used"));
+}
+
 #[test]
 fn usage_needs_both_switches_and_a_visible_terminal() {
     let mut desktop = Desktop::new(Options::default());
@@ -738,17 +801,13 @@ fn usage_ages_and_each_limit_goes_away_when_it_resets() {
         week: Some(Limit { percent: 76.0, reset: measured + 900 }),
         five_hours: None,
     });
-    shell.sends(&mut desktop, Report::Limits(Reading { codex, claude }));
+    shell.sends(&mut desktop, Report::Limits(Reading { codex, claude, ..Reading::default() }));
     assert!(desktop.paints("33%") && desktop.paints("89%") && desktop.paints("76%"));
-    let point = desktop.window.get_by_label("Codex").rect().center();
-    desktop.window.hover_at(point);
-    desktop.rest();
+    hover_gauge(&mut desktop, "Codex");
     assert!(desktop.paints("5 hours · 33.4% used · resets 2026-07-12 10:08"));
     assert!(desktop.paints("Week · 89.0% used · resets 2026-07-12 10:23"));
     desktop.skip(Duration::from_secs(600));
-    let point = desktop.window.get_by_label("Codex").rect().center();
-    desktop.window.hover_at(point);
-    desktop.rest();
+    hover_gauge(&mut desktop, "Codex");
     assert!(desktop.paints("Old · 10 minutes ago"));
     desktop.window.hover_at(pos2(100.0, 300.0));
     desktop.skip(Duration::from_secs(300));
@@ -774,7 +833,7 @@ fn either_gauge_opens_live_usage_and_claude_can_wait_half_an_hour() {
         five_hours: Some(Limit { percent: 20.0, reset: now + 300 }),
         ..codex
     });
-    shell.sends(&mut desktop, Report::Limits(Reading { codex, claude }));
+    shell.sends(&mut desktop, Report::Limits(Reading { codex, claude, ..Reading::default() }));
     desktop.click("Codex");
     assert!(desktop.paints("Codex usage"));
     assert!(desktop.paints("5 hours · 18.0% used · resets 2026-07-12 10:08"));
@@ -1157,12 +1216,22 @@ fn scenes() -> Vec<Scene> {
         };
         let claude =
             if is_set_up { Claude::Installed(limits(62.0, 31.0)) } else { Claude::Available };
-        let reading = Reading { claude, codex: limits(18.0, 93.0) };
+        let account = Some(Account { email: "dev@example.com".into(), workspace: None }.into());
+        let reading = Reading {
+            claude,
+            codex: limits(18.0, 93.0),
+            claude_account: account.clone(),
+            codex_account: account,
+        };
         let connect = desktop.connects().pop().unwrap();
         desktop.report(&connect, Progress::Metrics(Report::Limits(reading)));
     }
     vec![
         ("usage", with_usage, |desktop| usage(desktop, true)),
+        ("usage-tooltip", with_usage, |desktop| {
+            usage(desktop, true);
+            hover_gauge(desktop, "Codex");
+        }),
         (
             "usage-small",
             || Options { size: Vec2::new(1024.0, 640.0), ..with_usage() },
