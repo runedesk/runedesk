@@ -14,7 +14,7 @@ use super::rows::{status_color, status_text};
 use super::widgets;
 use super::{Action, Page, Scene};
 use crate::model::Protocol;
-use crate::workspace::{Tab, TabId, TabState};
+use crate::workspace::{Grid, Position, TabId, TabState};
 
 pub const HEIGHT: f32 = 40.0;
 const TAB: f32 = 200.0;
@@ -66,7 +66,7 @@ fn page_button(ui: &mut Ui, scene: &Scene, icon: Icon, name: &str, selected: boo
 }
 
 fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {
-    let tabs: Vec<&Tab> = scene.workspace.strip().collect();
+    let tabs: Vec<&Grid> = scene.workspace.strip().collect();
     let strip = Rect::from_x_y_ranges(ui.ctx().viewport_rect().x_range(), ui.max_rect().y_range());
     let count = tabs.len().max(1) as f32;
     let space = ui.available_width() - NEW_TAB;
@@ -80,7 +80,7 @@ fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for tab in tabs {
-                let selected = front == Some(tab.id);
+                let selected = front == Some(tab.first().id);
                 let (response, action) = show_tab(ui, scene, tab, width, selected);
                 if selected && moved {
                     response.scroll_to_me(None);
@@ -98,14 +98,27 @@ fn tabs(ui: &mut Ui, scene: &mut Scene, front: Option<TabId>) {
     }
 }
 
-fn drag(ui: &Ui, scene: &mut Scene, tab: &Tab, response: &Response, strip: Rect) {
+pub struct Drag {
+    tab: TabId,
+    at: Pos2,
+    outside: bool,
+    released: bool,
+}
+
+fn drag(ui: &Ui, scene: &mut Scene, tab: &Grid, response: &Response, strip: Rect) {
     if response.dragged_by(PointerButton::Primary) {
         // Keep Escape here, even above a remote desktop.
         scene.dialog = true;
         if let Some(at) = response.interact_pointer_pos() {
-            preview(ui.ctx(), tab, at, !strip.contains(at));
+            scene.drag = Some(Drag {
+                tab: tab.first().id,
+                at,
+                outside: !strip.contains(at),
+                released: false,
+            });
         }
     }
+    scene.dialog |= response.drag_stopped();
     // egui ends a drag on Escape, also when the button goes up in the same pass.
     if !response.drag_stopped()
         || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
@@ -122,11 +135,61 @@ fn drag(ui: &Ui, scene: &mut Scene, tab: &Tab, response: &Response, strip: Rect)
         })
     });
     if let Some(at) = released.filter(|at| !strip.contains(*at)) {
-        scene.actions.push(Action::Detach(tab.id, Some(at)));
+        scene.drag = Some(Drag { tab: tab.first().id, at, outside: true, released: true });
     }
 }
 
-fn preview(ctx: &Context, tab: &Tab, at: Pos2, outside: bool) {
+/// Only the panes themselves are targets. Everything else keeps Detach.
+pub fn over_pane(ui: &Ui, scene: &mut Scene, id: TabId, area: Rect, tall: bool) {
+    let Some(drag) = &scene.drag else { return };
+    if scene.is_narrow
+        || !drag.outside
+        || !area.contains(drag.at)
+        || scene.workspace.strip_entry(id) == Some(drag.tab)
+    {
+        return;
+    }
+    let drag = scene.drag.take().unwrap();
+    let source = scene.workspace.grid(drag.tab).unwrap();
+    let target = scene.workspace.grid(id).unwrap();
+    let fits = target.has_room_for(source.panes().len());
+    let middle = area.center();
+    let (position, highlight, label) = if tall {
+        if drag.at.y < middle.y {
+            (Position::Before, area.with_max_y(middle.y), "Release to add above")
+        } else {
+            (Position::After, area.with_min_y(middle.y), "Release to add below")
+        }
+    } else if drag.at.x < middle.x {
+        (Position::Before, area.with_max_x(middle.x), "Release to add before")
+    } else {
+        (Position::After, area.with_min_x(middle.x), "Release to add after")
+    };
+    if drag.released {
+        if fits {
+            scene.actions.push(Action::Join(drag.tab, id, position));
+        }
+        return;
+    }
+    if fits {
+        let color = tokens(ui.ctx()).primary.background;
+        ui.painter().rect_filled(highlight, 0.0, color.gamma_multiply(0.24));
+        ui.painter().rect_stroke(highlight, 0.0, (2.0, color), egui::StrokeKind::Inside);
+    }
+    let label = if fits { label } else { "Not enough room in this grid" };
+    preview(ui.ctx(), source, drag.at, Some(label));
+}
+
+pub fn finish_drag(ctx: &Context, scene: &mut Scene) {
+    let Some(drag) = scene.drag.take() else { return };
+    if drag.released {
+        scene.actions.push(Action::Detach(drag.tab, Some(drag.at)));
+    } else if let Some(grid) = scene.workspace.grid(drag.tab) {
+        preview(ctx, grid, drag.at, drag.outside.then_some("Release to open a window"));
+    }
+}
+
+fn preview(ctx: &Context, tab: &Grid, at: Pos2, label: Option<&str>) {
     ctx.set_cursor_icon(CursorIcon::Grabbing);
     egui::Area::new(Id::unique("dragged-tab"))
         .order(egui::Order::Tooltip)
@@ -136,8 +199,8 @@ fn preview(ctx: &Context, tab: &Tab, at: Pos2, outside: bool) {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(TAB);
                 ui.add(egui::Label::new(tab.title().as_ref()).truncate());
-                if outside {
-                    ui.label("Release to open a window");
+                if let Some(label) = label {
+                    ui.label(label);
                 }
             });
         });
@@ -146,19 +209,18 @@ fn preview(ctx: &Context, tab: &Tab, at: Pos2, outside: bool) {
 fn show_tab(
     ui: &mut Ui,
     scene: &Scene,
-    tab: &Tab,
+    tab: &Grid,
     width: f32,
     selected: bool,
 ) -> (Response, Option<Action>) {
     let theme = tokens(ui.ctx());
     let sense = if scene.is_phone { Sense::click() } else { Sense::click_and_drag() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT - 8.0), sense);
-    let right = scene.workspace.right_half(tab.id);
-    let unread = tab.unread + right.map_or(0, |right| right.unread);
-    let state = right.map_or(&tab.state, |right| worse(&tab.state, &right.state));
+    let unread = tab.panes().iter().any(|pane| pane.unread > 0);
+    let state = tab.panes().iter().map(|pane| &pane.state).reduce(worse).unwrap();
     response.widget_info(|| {
         let mut name = format!("{}, {}", tab.title(), status_text(state));
-        if unread > 0 {
+        if unread {
             name += ", new output";
         }
         WidgetInfo::selected(Role::Tab, true, selected, name)
@@ -182,16 +244,18 @@ fn show_tab(
     let close = Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), Vec2::splat(20.0));
     let mut text = rect;
     text.min.x += 24.0;
-    text.max.x = close.left() - if unread > 0 { 20.0 } else { 2.0 };
+    text.max.x = close.left() - if unread { 20.0 } else { 2.0 };
     let color = if selected { theme.foreground } else { theme.muted_foreground };
-    let split = if right.is_some() { " ⏐ 2" } else { "" };
-    let protocol = match tab.session.fields.protocol {
-        Protocol::Local => String::new(),
-        remote => format!(" · {}", remote.as_str()),
+    let label = if tab.panes().len() > 1 {
+        format!("{} ⏐ {}", tab.title(), tab.panes().len())
+    } else {
+        match tab.first().session.fields.protocol {
+            Protocol::Local => tab.title().into_owned(),
+            remote => format!("{} · {}", tab.title(), remote.as_str()),
+        }
     };
-    let label = format!("{}{protocol}{split}", tab.title());
     widgets::line(ui, text, &label, Weight::Medium.font_id(13.0), color);
-    if unread > 0 {
+    if unread {
         let at = close.left_center() - vec2(9.0, 0.0);
         Badge::new().dot().paint_at(ui, response.id.with("unread"), at);
     }
@@ -205,29 +269,41 @@ fn show_tab(
     ui.new_child(UiBuilder::new().max_rect(close.shrink(4.0)))
         .add(Icon::Close.image(theme.muted_foreground, 12.0));
 
-    // They mean the half someone used last.
-    let half = scene.workspace.recent_half(tab.id);
+    let pane = tab.front().id;
     let mut action = if closing.clicked() || response.middle_clicked() {
-        Some(Action::CloseTab(half))
+        Some(Action::CloseTab(pane))
     } else if response.double_clicked() {
-        Some(Action::AskTabName(tab.id))
+        Some(Action::AskTabName(pane))
     } else if response.clicked() {
-        Some(Action::Focus(half))
+        Some(Action::Focus(pane))
     } else {
         None
     };
     Menu::new().show_context(&response, |menu| {
         if menu.item("Rename…").clicked() {
-            action = Some(Action::AskTabName(tab.id));
+            action = Some(Action::AskTabName(pane));
         }
         if menu.item("Duplicate").clicked() {
-            action = Some(Action::Duplicate(half));
+            action = Some(Action::Duplicate(pane));
         }
         if !scene.is_phone && menu.item("Detach").clicked() {
-            action = Some(Action::Detach(tab.id, None));
+            action = Some(Action::Detach(pane, None));
+        }
+        if !selected
+            && !scene.is_narrow
+            && let Some(front) = scene.front().and_then(|front| scene.workspace.grid(front.id))
+            && front.has_room_for(tab.panes().len())
+            && menu.item("Add to the tab in front").clicked()
+        {
+            let end = front.panes().last().unwrap().id;
+            action = Some(Action::Join(pane, end, Position::After));
+        }
+        if tab.panes().len() > 1 && menu.item(format!("Close all {}", tab.panes().len())).clicked()
+        {
+            action = Some(Action::CloseGrid(pane));
         }
         if menu.item("Close").clicked() {
-            action = Some(Action::CloseTab(half));
+            action = Some(Action::CloseTab(pane));
         }
     });
     (response, action)
@@ -240,14 +316,15 @@ pub struct TabName {
 }
 
 impl TabName {
-    pub fn new(tab: &Tab) -> Self {
-        Self { tab: tab.id, form: NameForm::new(tab.title().into_owned()) }
+    pub fn new(tab: &Grid) -> Self {
+        Self { tab: tab.first().id, form: NameForm::new(tab.title().into_owned()) }
     }
 
     /// Returns whether it stays open.
     pub fn show(&mut self, ctx: &Context, scene: &mut Scene) -> bool {
-        let Some(tab) = scene.workspace.tab(self.tab) else { return false };
-        let usual = tab.usual_title();
+        let Some(grid) = scene.workspace.grid(self.tab) else { return false };
+        let usual =
+            if grid.panes().len() == 1 { grid.first().usual_title() } else { grid.first().title() };
         let title = "Rename this tab until it closes".to_owned();
         let question = Question { title, save: "Rename", label: "Tab name", hint: &usual };
         match self.form.show(ctx, question) {
@@ -263,7 +340,7 @@ impl TabName {
     }
 }
 
-/// The state that most needs attention, for a tab that shows two panes.
+/// The state that most needs attention.
 fn worse<'a>(left: &'a TabState, right: &'a TabState) -> &'a TabState {
     let urgency = |state: &TabState| match state {
         TabState::Waiting(_) => 4,

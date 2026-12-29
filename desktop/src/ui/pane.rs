@@ -19,7 +19,7 @@ use super::keys::{self, Command, Place};
 use super::phone::{self, KeyRow};
 use super::prompt::Prompt;
 use super::rows::{status_color, status_text};
-use super::statistics::{self, Statistics};
+use super::statistics::{self, Statistics, has_statistics};
 use super::terminal::{self, Keyboard, Target, View};
 use super::widgets::{self, count};
 use super::{Action, Scene};
@@ -33,9 +33,11 @@ use crate::workspace::{ConnectionId, Tab, TabId, TabState, Window, Workspace, Zo
 /// How much of a paste its confirmation shows.
 const PREVIEW_LINES: usize = 6;
 /// From where on there is room for more than icons above a terminal.
-const WIDE: f32 = 300.0;
+const WIDE: f32 = 330.0;
 /// Below this, not even all icons fit beside the state of the session.
 const NARROW: f32 = 220.0;
+/// The menu and Split, with the space between them.
+const TWO_BUTTONS: f32 = 68.0;
 
 /// The open sessions, as far as the window has to remember anything about them.
 #[derive(Default)]
@@ -63,7 +65,7 @@ struct Pane {
     /// Whether the keyboard belongs to the drawer and not to the terminal. A
     /// menu, a dialog or a click on a button only takes it for a while.
     drawer_owns_keyboard: bool,
-    /// Whether the press that is still going on brought this half to the front.
+    /// Whether the press that is still going on brought this pane to the front.
     /// The drawer followed it, so a button that ends it must not hide the drawer.
     comes_by_press: bool,
     /// Whether the menu above the terminal is open. It has the keyboard then.
@@ -104,10 +106,10 @@ fn unsaved_message(tab: TabId) -> NotificationId {
 /// The drawer, as the buttons above the terminal show it.
 #[derive(Clone, Copy)]
 struct Tools {
-    /// Nothing for the half that the drawer does not belong to.
+    /// Nothing for a pane that the drawer does not belong to.
     shown: Option<Tool>,
     /// What the key for the drawer shows or hides.
-    by_key: Tool,
+    by_key: Option<Tool>,
 }
 
 /// What should happen to the drawer.
@@ -130,10 +132,7 @@ struct Find {
 
 /// Whether another connection fits beside this one.
 pub fn can_split(scene: &Scene, tab: &Tab) -> bool {
-    !scene.is_narrow
-        && tab.session.fields.protocol.has_terminal()
-        && scene.workspace.right_half(tab.id).is_none()
-        && scene.workspace.strip_entry(tab.id) == Some(tab.id)
+    !scene.is_narrow && scene.workspace.grid(tab.id).is_some_and(|grid| grid.has_room_for(1))
 }
 
 /// Several lines that wait for a confirmation. They are for one connection and
@@ -179,7 +178,7 @@ impl Panes {
         is_shown
     }
 
-    /// Both halves of a split have the same one.
+    /// All panes in the grid share one drawer.
     fn close_drawer(&mut self, scene: &Scene, tab: TabId) {
         let entry = scene.workspace.strip_entry(tab);
         self.drawers.retain(|id, _| scene.workspace.strip_entry(*id) != entry);
@@ -194,12 +193,12 @@ impl Panes {
         self.panes.entry(tab).or_default().messages.push_back(Message::Error(problem));
     }
 
-    /// One message at a time, also from the other half of a split.
+    /// One message at a time, also from the other panes.
     pub fn message(&mut self, ui: &mut Ui, scene: &Scene) {
         if egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
-        for tab in scene.workspace.tabs().iter().filter(|tab| tab.window == scene.window) {
+        for tab in scene.workspace.in_window(scene.window) {
             let Some(pane) = self.panes.get_mut(&tab.id) else { continue };
             let Some(message) = pane.messages.front() else { continue };
             let text = match message {
@@ -250,30 +249,33 @@ impl Panes {
     }
 
     pub fn moved(&mut self, workspace: &Workspace, window: Window) {
-        for tab in workspace.tabs().iter().filter(|tab| tab.window == window) {
-            if let Some(pane) = self.panes.get_mut(&tab.id) {
-                pane.prompt.moved();
-                if pane.drawer_owns_keyboard
-                    || pane.files.has_dialog()
-                    || tab.session.fields.protocol == Protocol::Sftp
-                {
-                    pane.files.moved();
-                }
-                pane.desktop.moved();
-                if let Some(find) = &mut pane.find {
-                    find.wants_keyboard = find.had_keyboard;
-                }
+        for tab in workspace.in_window(window) {
+            self.moved_pane(tab);
+        }
+    }
+
+    pub fn moved_pane(&mut self, tab: &Tab) {
+        if let Some(pane) = self.panes.get_mut(&tab.id) {
+            pane.prompt.moved();
+            if pane.drawer_owns_keyboard
+                || pane.files.has_dialog()
+                || tab.session.fields.protocol == Protocol::Sftp
+            {
+                pane.files.moved();
+            }
+            pane.desktop.moved();
+            if let Some(find) = &mut pane.find {
+                find.wants_keyboard = find.had_keyboard;
             }
         }
     }
 
     /// Do this before moving a pane, too. Its old window may never draw it again.
     pub fn leave_window(&mut self, scene: &mut Scene) {
-        let workspace = scene.workspace;
-        for (id, pane) in &mut self.panes {
-            if let Some(tab) = workspace.tab(*id).filter(|tab| tab.window == scene.window) {
+        for tab in scene.workspace.in_window(scene.window) {
+            if let Some(pane) = self.panes.get_mut(&tab.id) {
                 pane.desktop.let_go(scene, tab);
-                if let Some(target) = target(scene, *id) {
+                if let Some(target) = target(scene, tab.id) {
                     pane.view.leave(scene, target);
                 }
             }
@@ -301,7 +303,7 @@ impl Panes {
         let front = scene.front().map(|tab| tab.id);
         for (id, pane) in &mut self.panes {
             let Some(tab) = scene.workspace.tab(*id) else { continue };
-            if tab.window != scene.window {
+            if scene.workspace.grid(*id).map(|grid| grid.window) != Some(scene.window) {
                 continue;
             }
             pane.files.keep_up(tab, &mut pane.messages);
@@ -339,55 +341,74 @@ impl Panes {
         }
     }
 
-    /// Shows the session in front, and the one beside it.
     pub fn show(&mut self, ui: &mut Ui, scene: &mut Scene) {
-        let Some(left) = scene.front().and_then(|tab| {
-            scene.workspace.strip_entry(tab.id).and_then(|entry| scene.workspace.tab(entry))
-        }) else {
-            return;
-        };
-        let right = scene.workspace.right_half(left.id);
-        let covered = scene.is_narrow
-            && [Some(left), right]
-                .into_iter()
-                .flatten()
-                .any(|half| self.drawers.contains_key(&half.id));
-        if covered {
-            for half in [Some(left), right].into_iter().flatten() {
-                self.statistics(half.id).leave(scene);
+        let Some(front) = scene.front() else { return };
+        let panes = scene.workspace.grid(front.id).unwrap().panes();
+        let tool = panes.iter().find_map(|tab| self.drawers.get(&tab.id).copied());
+        // Moving the keyboard must not resize all the sessions under the pointer.
+        let offered = |tool: &Tool| panes.iter().any(|tab| offers(tab, *tool));
+        let shown = tool.filter(offered);
+        if tool.is_some() && shown.is_none() {
+            self.close_drawer(scene, front.id);
+        }
+        if scene.is_narrow && shown.is_some() {
+            for tab in panes {
+                self.statistics(tab.id).leave(scene);
             }
         } else if !phone::is_typing(ui.ctx()) {
-            self.show_statistics(ui, scene, left, right);
+            self.show_statistics(ui, scene, panes, front);
         }
-        let has_drawer = self.drawer(ui, scene, left, right);
-        if has_drawer && scene.is_narrow {
-            return;
-        }
-        let area = ui.available_rect_before_wrap();
-        let Some(right) = right else {
-            return self.pane(ui, scene, left, area);
-        };
-        let middle = area.center().x.round();
-        let halves = [(left, area.with_max_x(middle)), (right, area.with_min_x(middle + 1.0))];
-        self.settle_keyboard(ui, scene, halves.map(|(tab, area)| (tab.id, area)));
-        for (tab, area) in halves {
-            self.pane(ui, scene, tab, area);
-        }
-        ui.painter().vline(middle + 0.5, area.y_range(), (1.0, tokens(ui.ctx()).border));
-    }
-
-    /// Shows how busy the server of the half in front is. Both servers are asked,
-    /// so the numbers are there when someone goes to the other half.
-    fn show_statistics(&mut self, ui: &mut Ui, scene: &mut Scene, left: &Tab, right: Option<&Tab>) {
-        for half in [Some(left), right].into_iter().flatten() {
-            if has_statistics(scene, half) {
-                self.panes.entry(half.id).or_default().statistics.enter(scene, half);
+        if let Some(tool) = shown {
+            self.drawers.extend(panes.iter().map(|tab| (tab.id, tool)));
+            self.drawer(ui, scene, front, tool, panes.len() > 1);
+            if scene.is_narrow {
+                return;
             }
         }
-        let front = scene.front().filter(|tab| has_statistics(scene, tab));
-        let Some(front) = front else { return };
+        let area = ui.available_rect_before_wrap();
+        let window = ui.ctx().viewport_rect();
+        let tall = window.height() > window.width();
+        let areas = super::grid::layout(area, panes.len(), tall);
+        if panes.len() > 1 {
+            self.settle_keyboard(ui, scene, panes, &areas);
+            ui.painter().rect_filled(area, 0.0, tokens(ui.ctx()).border);
+        }
+        // A click can be over in one pass. Route it before drawing either desktop.
+        let mut active = front.id;
+        if !scene.dialog
+            && ui.input(|input| input.pointer.any_pressed())
+            && let Some(index) = areas.iter().position(|area| ui.rect_contains_pointer(*area))
+            && panes[index].id != active
+        {
+            active = panes[index].id;
+            scene.actions.push(Action::Focus(active));
+            scene.raw_keys.clear();
+            self.panes.entry(active).or_default().comes_by_press = true;
+        }
+        let by_key = shown.or_else(|| [self.last_tool, Tool::Forwards].into_iter().find(offered));
+        for (tab, rect) in panes.iter().zip(areas) {
+            ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+            let in_front = tab.id == active;
+            let tools = Tools { shown: shown.filter(|_| in_front), by_key };
+            self.pane(ui, scene, tab, rect, in_front, tools);
+            super::strip::over_pane(ui, scene, tab.id, rect, tall);
+        }
+    }
+
+    /// Ask all visible servers so the numbers are there when the keyboard moves.
+    fn show_statistics(&mut self, ui: &mut Ui, scene: &mut Scene, panes: &[Tab], front: &Tab) {
+        let mut show = false;
+        for tab in panes {
+            if has_statistics(scene, tab) {
+                self.statistics(tab.id).enter(scene, tab);
+                show = true;
+            }
+        }
+        if !show {
+            return;
+        }
         let statistics = &mut self.panes.entry(front.id).or_default().statistics;
-        let name = right.map(|_| front.session.fields.name.as_str());
+        let grid = panes.len() > 1;
         let theme = tokens(ui.ctx());
         let panel = |id: &'static str, height: f32| {
             let margin = egui::Margin { left: 14, right: 8, top: 0, bottom: 0 };
@@ -395,9 +416,9 @@ impl Panes {
             egui::Panel::bottom(id).exact_size(height).show_separator_line(false).frame(frame)
         };
         let bar = panel("statistics", statistics::BAR)
-            .show(ui, |ui| statistics.bar(ui, scene, front, name, self.has_charts));
+            .show(ui, |ui| statistics.bar(ui, scene, front, grid, self.has_charts));
         let mut top = bar.response.rect;
-        if self.has_charts && !statistics.has_nothing() {
+        if self.has_charts && statistics.can_chart(grid) {
             let charts = panel("charts", statistics::CHARTS).show(ui, |ui| {
                 ui.add_space(6.0);
                 statistics.charts(ui);
@@ -408,25 +429,14 @@ impl Panes {
         self.has_charts ^= bar.inner;
     }
 
-    /// Shows a tool of the half in front beside the terminals, or in place of them where
-    /// there is little room. Both halves have it or neither has, so nothing moves when
-    /// someone goes to the other. Returns whether there is one.
-    fn drawer(&mut self, ui: &mut Ui, scene: &mut Scene, left: &Tab, right: Option<&Tab>) -> bool {
-        let halves = || [Some(left), right].into_iter().flatten();
-        let Some(tool) = halves().find_map(|half| self.drawers.get(&half.id).copied()) else {
-            return false;
-        };
-        self.drawers.extend(halves().map(|half| (half.id, tool)));
-        let Some(front) = scene.front().filter(|tab| offers(tab, tool)) else {
-            return false;
-        };
-        let half = right.map(|right| if right.id == front.id { "right half" } else { "left half" });
-        let Some(target) = target(scene, front.id) else { return false };
+    fn drawer(&mut self, ui: &mut Ui, scene: &mut Scene, front: &Tab, tool: Tool, grid: bool) {
+        let title = grid.then(|| front.title());
+        let Some(target) = target(scene, front.id) else { return };
         let pane = self.panes.entry(front.id).or_default();
         let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(8);
         let is_narrow = scene.is_narrow;
         let content = |ui: &mut Ui| {
-            ui.push_id(front.id, |ui| pane.drawer(ui, scene, target, tool, half)).inner
+            ui.push_id(front.id, |ui| pane.drawer(ui, scene, target, tool, title.as_deref())).inner
         };
         let closes = if is_narrow {
             egui::CentralPanel::default().frame(frame).show(ui, content).inner
@@ -444,24 +454,22 @@ impl Panes {
             pane.view.return_keyboard();
             self.close_drawer(scene, front.id);
         }
-        true
     }
 
-    /// Only the half in front has the keyboard. A control in the other half can
-    /// still get it, by Tab or from a screen reader, and brings that half along.
-    fn settle_keyboard(&mut self, ui: &Ui, scene: &mut Scene, halves: [(TabId, Rect); 2]) {
+    /// A control in another pane can get the keyboard by Tab or from a screen reader.
+    fn settle_keyboard(&mut self, ui: &Ui, scene: &mut Scene, panes: &[Tab], areas: &[Rect]) {
         let Some(front) = scene.front().map(|tab| tab.id) else { return };
         if scene.dialog {
             return;
         }
-        let last = Id::unique("front-half").with(scene.window);
+        let last = Id::unique("front-pane").with(scene.window);
         let changed = ui.data(|data| data.get_temp(last)) != Some(front);
         ui.data_mut(|data| data.insert_temp(last, front));
         let Some(control) = ui.memory(|memory| memory.focused()) else { return };
         let place = ui.ctx().read_response(control).and_then(|control| {
             let inside = |area: &Rect| area.contains_rect(control.rect);
-            let here = halves.iter().find(|(_, area)| inside(area));
-            here.filter(|_| control.layer_id == ui.layer_id()).map(|(id, _)| *id)
+            let here = areas.iter().position(inside);
+            here.filter(|_| control.layer_id == ui.layer_id()).map(|i| panes[i].id)
         });
         match place {
             Some(place) if place == front => {}
@@ -472,24 +480,28 @@ impl Panes {
         }
     }
 
-    fn pane(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab, area: Rect) {
+    fn pane(
+        &mut self,
+        ui: &mut Ui,
+        scene: &mut Scene,
+        tab: &Tab,
+        area: Rect,
+        in_front: bool,
+        tools: Tools,
+    ) {
         let Some(target) = target(scene, tab.id) else { return };
         let pane = self.panes.entry(tab.id).or_default();
-        let in_front = scene.front().is_some_and(|front| front.id == tab.id);
-        let shown = self.drawers.get(&tab.id).copied();
-        let shown = shown.filter(|tool| in_front && offers(tab, *tool));
-        let last = Some(self.last_tool).filter(|tool| offers(tab, *tool));
-        let tools = Tools { shown, by_key: shown.or(last).unwrap_or(Tool::Forwards) };
-        let builder = UiBuilder::new().id_salt(tab.id).max_rect(area);
+        // Buttons must keep their identity when the drawer or statistics come and go.
+        let builder = UiBuilder::new().scope_id(Id::unique("pane").with(tab.id)).max_rect(area);
         let shown = ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(area.intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing.y = 0.0;
             pane.show(ui, scene, target, in_front, tools)
         });
         let Some(change) = shown.inner else { return };
-        // Of the other half too, which gets the same one in the next pass.
         match change {
             Change::Hide => pane.view.return_keyboard(),
+            Change::Show(tool) if !offers(tab, tool) => {}
             Change::Show(Tool::Files) => pane.files.take_keyboard(),
             Change::Show(Tool::Forwards) => pane.forwards.take_keyboard(),
         }
@@ -529,12 +541,6 @@ fn desktop_of<'a>(scene: &Scene<'a>, id: TabId) -> Option<desktop::Target<'a>> {
     (tab.session.fields.protocol == Protocol::Rdp).then_some(desktop::Target { tab, screen })
 }
 
-/// Whether there is a bar with statistics below a tab, even while it connects. The
-/// terminal has its final size from the start that way.
-fn has_statistics(scene: &Scene, tab: &Tab) -> bool {
-    tab.session.fields.protocol == Protocol::Ssh && scene.library.settings.show_statistics
-}
-
 /// Whether a tab can show this beside its terminal.
 fn offers(tab: &Tab, tool: Tool) -> bool {
     let fields = &tab.session.fields;
@@ -549,20 +555,36 @@ impl Pane {
         scene: &mut Scene,
         target: Target,
         tool: Tool,
-        half: Option<&str>,
+        title: Option<&str>,
     ) -> bool {
         let Target { tab, terminal } = target;
         let area = ui.max_rect();
         let keyboard = !scene.dialog && !self.menu_is_open;
         ui.spacing_mut().item_spacing.y = 4.0;
+        let name = tool.name();
+        let title = title.map_or_else(|| name.to_owned(), |title| format!("{name} · {title}"));
+        if !offers(tab, tool) {
+            let close = drawer::title(ui, &title, |_| {});
+            widgets::note(
+                ui,
+                match tool {
+                    Tool::Files => "This session has no files.",
+                    Tool::Forwards => "This session has no forwarding.",
+                },
+            );
+            // The terminal handles its own shortcut and keeps the other keys.
+            return close
+                || (keyboard
+                    && !scene.on_sidebar
+                    && (scene.is_narrow || !tab.session.fields.protocol.has_terminal())
+                    && !keys::pressed(ui.ctx(), Place::Drawer).is_empty());
+        }
         let mut close = keyboard && self.drawer_owns_keyboard && self.leaves_drawer(ui, tab, tool);
         let is_free = ui.memory(|memory| memory.focused().is_none());
         if keyboard && self.drawer_owns_keyboard && is_free && !self.forwards.menu_is_open() {
             // The list of files does this itself.
             self.forwards.take_keyboard();
         }
-        let name = tool.name();
-        let title = half.map_or_else(|| name.to_owned(), |half| format!("{name} · {half}"));
         close |= drawer::title(ui, &title, |ui| match tool {
             _ if tab.state != TabState::Open => {}
             Tool::Files => self.files.buttons(ui, scene, tab),
@@ -634,13 +656,6 @@ impl Pane {
         if self.find.is_some() {
             self.find_bar(ui, target, keyboard && finding);
         }
-        if ui.input(|input| input.pointer.any_pressed())
-            && !in_front
-            && ui.rect_contains_pointer(ui.max_rect())
-        {
-            scene.actions.push(Action::Focus(tab.id));
-            self.comes_by_press = true;
-        }
         self.comes_by_press &= ui.input(|input| input.pointer.any_down());
 
         if !matches!(tab.state, TabState::Waiting(_)) {
@@ -660,7 +675,8 @@ impl Pane {
         let answering = keyboard && !searching;
         let area = ui.available_rect_before_wrap();
         if tab.state == TabState::Open && tab.session.fields.protocol == Protocol::Sftp {
-            let frame = egui::Frame::new().inner_margin(8);
+            let margin = if area.width() < NARROW || area.height() < 80.0 { 0 } else { 8 };
+            let frame = egui::Frame::new().inner_margin(margin);
             frame.show(ui, |ui| self.files.show(ui, scene, tab, Room::Pane, None, keyboard));
             return None;
         }
@@ -721,11 +737,13 @@ impl Pane {
         if let Some(text) = wanted.paste {
             self.paste(ui, scene, target, text);
         }
-        let by_key = || match tools.shown {
-            Some(_) => Change::Hide,
-            None => Change::Show(tools.by_key),
-        };
-        bar.drawer.or_else(|| wanted.drawer.then(by_key))
+        if wanted.drawer {
+            return match tools.shown {
+                Some(_) => Some(Change::Hide),
+                None => tools.by_key.map(Change::Show),
+            };
+        }
+        bar.drawer
     }
 
     fn toolbar(
@@ -738,21 +756,31 @@ impl Pane {
     ) -> Bar {
         let Target { tab, terminal } = target;
         let theme = tokens(ui.ctx());
-        let frame = egui::Frame::new().fill(theme.background).inner_margin(egui::Margin {
-            left: 14,
-            right: 8,
-            top: 0,
-            bottom: 0,
-        });
+        let grid = scene.workspace.grid(tab.id).unwrap().panes().len() > 1;
+        let margin = if ui.available_width() < WIDE {
+            egui::Margin::symmetric(4, 0)
+        } else {
+            egui::Margin { left: 14, right: 8, top: 0, bottom: 0 }
+        };
+        let fill = if grid && in_front {
+            theme.background.lerp_to_gamma(theme.primary.background, 0.10)
+        } else {
+            theme.background
+        };
+        let frame = egui::Frame::new().fill(fill).inner_margin(margin);
         let toolbar = egui::Panel::top("toolbar").exact_size(34.0).frame(frame).show(ui, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let mut bar = self.menu(ui, scene, tab);
+                let width = ui.available_width();
+                let mut bar = self.menu(ui, scene, target, tools);
                 if let Some(target) = desktop_of(scene, tab.id) {
                     bar.menu_is_open |= desktop_buttons(ui, scene, target);
                 }
-                self.tool_buttons(ui, tab, tools, &mut bar);
-                if can_split(scene, tab)
+                if width >= NARROW {
+                    self.tool_buttons(ui, tab, tools, &mut bar);
+                }
+                if width >= TWO_BUTTONS
+                    && can_split(scene, tab)
                     && widgets::icon_button(ui, Icon::Split, "Split", None).clicked()
                 {
                     scene.actions.push(Action::Split(tab.id));
@@ -760,7 +788,8 @@ impl Pane {
                 if tab.session.fields.protocol.has_terminal() {
                     let find = Some(Command::Find);
                     if !terminal.lock().is_blank()
-                        && ui.max_rect().width() >= NARROW
+                        && width >= NARROW
+                        && ui.available_width() >= 112.0
                         && widgets::icon_button(ui, Icon::Search, "Search the output", find)
                             .clicked()
                     {
@@ -768,28 +797,42 @@ impl Pane {
                     }
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let color = status_color(ui, &tab.state);
-                    ui.label(RichText::new(status_text(&tab.state)).color(color).size(12.5));
-                    // The half that has the keyboard stands out.
-                    let color = if in_front { theme.foreground } else { theme.muted_foreground };
-                    let target = RichText::new(tab.session.fields.target());
-                    let target = target.monospace().size(12.5).color(color);
-                    ui.add(egui::Label::new(target).truncate());
+                    let state_width = if grid { 115.0 } else { 85.0 };
+                    if ui.available_width() >= state_width {
+                        ui.label(RichText::new(status_text(&tab.state)).color(color).size(12.5));
+                    } else if ui.available_width() > 18.0 {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 3.5, color);
+                    }
+                    if grid {
+                        let title = RichText::new(tab.title().as_ref()).size(13.0).strong();
+                        ui.add(egui::Label::new(title).truncate());
+                    }
+                    if ui.available_width() > 45.0 && (!grid || width >= NARROW) {
+                        let color =
+                            if in_front { theme.foreground } else { theme.muted_foreground };
+                        let target = RichText::new(tab.session.fields.target());
+                        let target = target.monospace().size(12.5).color(color);
+                        ui.add(egui::Label::new(target).truncate());
+                    }
                 });
                 bar
             })
         });
         let line = ui.available_rect_before_wrap();
-        ui.painter().hline(line.x_range(), line.top(), (1.0, theme.border));
+        let stroke =
+            if grid && in_front { (2.0, theme.primary.background) } else { (1.0, theme.border) };
+        ui.painter().hline(line.x_range(), line.top() - 1.0, stroke);
         toolbar.inner.inner
     }
 
     /// The buttons for what the drawer can show.
     fn tool_buttons(&self, ui: &mut Ui, tab: &Tab, tools: Tools, bar: &mut Bar) {
-        // In a small half, the state of the session needs the room.
         let is_wide = ui.available_width() >= WIDE;
-        let is_narrow = ui.max_rect().width() < NARROW;
+        let is_narrow = ui.max_rect().width() < WIDE;
         for tool in Tool::ALL.into_iter().filter(|tool| offers(tab, *tool)) {
             let running = self.forwards.running();
             let (text, name) = match tool {
@@ -808,7 +851,9 @@ impl Pane {
             };
             let button = ui.add(button.small().selected(tools.shown == Some(tool)));
             let mut tooltip = Tooltip::new(name.clone());
-            if let Some(key) = keys::shortcut(Command::Drawer).filter(|_| tools.by_key == tool) {
+            if let Some(key) =
+                keys::shortcut(Command::Drawer).filter(|_| tools.by_key == Some(tool))
+            {
                 tooltip = tooltip.shortcut(ui.ctx().format_shortcut(&key));
             }
             if tooltip.show(widgets::named(button, &name)).clicked() {
@@ -818,12 +863,16 @@ impl Pane {
         }
     }
 
-    fn menu(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab) -> Bar {
+    fn menu(&mut self, ui: &mut Ui, scene: &mut Scene, target: Target, tools: Tools) -> Bar {
+        let Target { tab, terminal } = target;
+        let width = ui.available_width();
+        let mut drawer = None;
         let more = widgets::icon_button(ui, Icon::More, "Session menu", None);
         let protocol = tab.session.fields.protocol;
         // The desktop takes all other keys, also those that work everywhere else.
         let on_desktop = protocol == Protocol::Rdp && tab.state == TabState::Open;
-        let shown = Menu::new().show(&more, |menu| {
+        let height = (ui.ctx().content_rect().height() - 24.0).max(80.0);
+        let shown = Menu::new().max_height(height).show(&more, |menu| {
             let with_key = |label: &'static str, command: Command| {
                 let item = MenuItem::new(label);
                 let shortcut = match on_desktop {
@@ -835,6 +884,30 @@ impl Pane {
                     None => item,
                 }
             };
+            if width < NARROW {
+                for tool in Tool::ALL.into_iter().filter(|tool| offers(tab, *tool)) {
+                    if menu.item(tool.name()).clicked() {
+                        drawer = Some(if tools.shown == Some(tool) {
+                            Change::Hide
+                        } else {
+                            Change::Show(tool)
+                        });
+                    }
+                }
+                if width < TWO_BUTTONS && can_split(scene, tab) && menu.item("Split").clicked() {
+                    scene.actions.push(Action::Split(tab.id));
+                }
+            }
+            if width < WIDE
+                && protocol.has_terminal()
+                && !terminal.lock().is_blank()
+                && menu.add(with_key("Search the output", Command::Find)).clicked()
+            {
+                self.open_find();
+            }
+            if on_desktop && width < WIDE {
+                desktop::send_keys(menu, scene, tab);
+            }
             let zooms = [
                 ("Larger text", Command::ZoomIn, Zoom::In),
                 ("Smaller text", Command::ZoomOut, Zoom::Out),
@@ -858,11 +931,16 @@ impl Pane {
             if menu.add(MenuItem::new("Edit session").disabled(!saved)).clicked() {
                 scene.actions.push(Action::Edit(tab.session.id.clone()));
             }
+            if scene.workspace.grid(tab.id).unwrap().panes().len() > 1
+                && menu.item("Move to its own tab").clicked()
+            {
+                scene.actions.push(Action::Separate(tab.id));
+            }
             if menu.add(with_key("Close", Command::CloseTab)).clicked() {
                 scene.actions.push(Action::CloseTab(tab.id));
             }
         });
-        Bar { menu: more.id, menu_is_open: shown.is_some(), drawer: None }
+        Bar { menu: more.id, menu_is_open: shown.is_some(), drawer }
     }
 
     /// What is going on, and what someone can do about it.
@@ -896,7 +974,7 @@ impl Pane {
             widgets::note(ui, reason.clone());
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let retry = ui.add(Button::primary(again));
             if widgets::with_key(retry, Command::Retry).clicked() {
                 scene.actions.push(Action::Retry(tab.id));
@@ -938,11 +1016,13 @@ impl Pane {
                     (Icon::ChevronDown, "Next match, further down", Command::FindNewer, false),
                     (Icon::ChevronUp, "Next match, further up", Command::FindOlder, true),
                 ] {
-                    if widgets::icon_button(ui, icon, name, Some(command)).clicked() {
+                    if ui.max_rect().width() > 200.0
+                        && widgets::icon_button(ui, icon, name, Some(command)).clicked()
+                    {
                         step = Some(older);
                     }
                 }
-                if !find.text.is_empty() && !find.found {
+                if !find.text.is_empty() && !find.found && ui.available_width() >= 200.0 {
                     widgets::note(ui, "No matches");
                 }
                 let response = Input::search(&mut find.text)

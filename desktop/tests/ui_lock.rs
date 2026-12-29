@@ -536,3 +536,24 @@ fn pictures() {
     ];
     harness::draw(scenes);
 }
+
+#[test]
+fn the_lock_covers_the_whole_grid_and_gives_the_keyboard_back() {
+    let mut desktop = Desktop::unlocked(shared());
+    let first = desktop.open("web-a");
+    desktop.split();
+    let second = desktop.connects().pop().unwrap();
+    desktop.report(&second, Progress::Opened);
+    desktop.print(&first, "first pane");
+    desktop.print(&second, "second pane");
+    desktop.click("Lock");
+    for text in ["web-a", "first pane", "second pane", "Session menu"] {
+        assert!(!desktop.paints(text) && !desktop.shows(text), "{text}");
+    }
+    desktop.click("Unlock");
+    desktop.wait_gone(LOCKED);
+    assert_eq!(desktop.terminals("web-a"), ["first pane", "second pane"]);
+    desktop.type_text("back");
+    assert_eq!(desktop.typed(&first), "");
+    assert_eq!(desktop.typed(&second), "back");
+}

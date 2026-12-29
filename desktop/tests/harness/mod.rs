@@ -273,6 +273,12 @@ impl Desktop {
         self.control(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
     }
 
+    /// Opens another connection to the same session.
+    pub fn split(&mut self) {
+        self.click("Split");
+        self.press(egui::Key::Enter);
+    }
+
     /// Clicks the control with this name.
     pub fn click(&mut self, label: &str) {
         self.control(label).scroll_to_me();
@@ -1138,6 +1144,10 @@ impl Child {
             }
         }
         let pos = self.output.shapes.iter().find_map(|shape| find(&shape.shape, label)).unwrap();
+        self.click_at(pos);
+    }
+
+    pub fn click_at(&mut self, pos: egui::Pos2) {
         self.send(egui::Event::PointerMoved(pos));
         for pressed in [true, false] {
             self.send(egui::Event::PointerButton {

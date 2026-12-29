@@ -328,18 +328,18 @@ fn a_button_in_the_other_half_brings_the_drawer_along() {
     desktop.click("Forwarding");
     let rule = left.start(&mut desktop, DATABASE);
     left.runs(&mut desktop, &rule, 0);
-    desktop.click("Split");
+    desktop.split();
     Shell::latest(&mut desktop);
-    assert!(desktop.paints("Forwarding · right half"));
+    assert!(desktop.paints("Forwarding · build (2)"));
 
     // Only the left one has something running, so its button has another name.
     desktop.click("Forwarding, 1 running");
-    assert!(desktop.paints("Forwarding · left half"));
+    assert!(desktop.paints("Forwarding · build"));
     desktop.click("Forwarding, 1 running");
     assert!(!desktop.paints("Forwarding · "), "a second click hides it");
 
     desktop.click("Forwarding");
-    assert!(desktop.paints("Forwarding · right half"));
+    assert!(desktop.paints("Forwarding · build (2)"));
     desktop.click("Forwarding, 1 running");
     desktop.press_with(CTRL_SHIFT, Key::B);
     assert!(!desktop.paints("Forwarding · "), "the key hides it for either half");
@@ -352,9 +352,9 @@ fn each_half_of_a_split_has_forwards_of_its_own() {
     desktop.click("Forwarding");
     let rule = left.start(&mut desktop, DATABASE);
     left.runs(&mut desktop, &rule, 0);
-    desktop.click("Split");
+    desktop.split();
     let right = Shell::latest(&mut desktop);
-    assert!(desktop.paints("Forwarding · right half"));
+    assert!(desktop.paints("Forwarding · build (2)"));
     let other = right.start(&mut desktop, PREVIEW);
     let again = right.start(&mut desktop, DATABASE);
     assert_eq!(again, rule, "the same one, on another connection");
@@ -371,7 +371,7 @@ fn each_half_of_a_split_has_forwards_of_its_own() {
     desktop.wait_for("127.0.0.1:15432 → db.example:5433");
     assert!(!desktop.shows(CHANGED));
     click_terminal(&mut desktop);
-    assert!(desktop.paints("Forwarding · left half"));
+    assert!(desktop.paints("Forwarding · build"));
     assert!(desktop.shows(CHANGED) && desktop.paints("db.example:5432"));
     assert!(desktop.shows(&format!("Start {PREVIEW}")), "it only runs over there");
     desktop.click(&format!("Stop {DATABASE}"));
@@ -391,7 +391,7 @@ fn an_old_reason_goes_with_the_old_rule_in_the_other_half_too() {
     let rule = left.start(&mut desktop, DATABASE);
     let reason = "Something on this computer already listens at 127.0.0.1:15432.";
     left.says(&mut desktop, &rule, State::Failed(reason.into()));
-    desktop.click("Split");
+    desktop.split();
     Shell::latest(&mut desktop);
     desktop.click(&format!("More actions for {DATABASE}"));
     desktop.click("Edit…");
@@ -399,7 +399,7 @@ fn an_old_reason_goes_with_the_old_rule_in_the_other_half_too() {
     desktop.click("Save");
     desktop.wait_for("127.0.0.1:15433");
     click_terminal(&mut desktop);
-    assert!(desktop.paints("left half") && desktop.paints("127.0.0.1:15433 → db.example"));
+    assert!(desktop.paints("Forwarding · build") && desktop.paints("127.0.0.1:15433 → db.example"));
     assert!(!desktop.shows(reason), "this is about another port");
 }
 
@@ -409,7 +409,7 @@ fn a_report_reaches_the_half_it_is_about() {
     let left = Shell::open(&mut desktop);
     desktop.click("Forwarding");
     let rule = left.start(&mut desktop, DATABASE);
-    desktop.click("Split");
+    desktop.split();
     let right = Shell::latest(&mut desktop);
     right.start(&mut desktop, DATABASE);
     left.runs(&mut desktop, &rule, 2);
@@ -425,7 +425,7 @@ fn a_forward_that_was_deleted_elsewhere_can_still_be_stopped() {
     desktop.click("Forwarding");
     let rule = left.start(&mut desktop, DATABASE);
     left.runs(&mut desktop, &rule, 0);
-    desktop.click("Split");
+    desktop.split();
     Shell::latest(&mut desktop);
     desktop.click(&format!("More actions for {DATABASE}"));
     desktop.click("Delete…");
@@ -600,11 +600,11 @@ fn the_other_half_starts_in_its_terminal() {
     let mut desktop = Desktop::new(Options::default());
     let left = Shell::open(&mut desktop);
     desktop.click("Forwarding");
-    desktop.click("Split");
+    desktop.split();
     Shell::latest(&mut desktop);
     desktop.focus("New forward");
     desktop.press_with(CTRL_SHIFT, Key::Tab);
-    assert!(desktop.paints("Forwarding · left half"));
+    assert!(desktop.paints("Forwarding · build"));
     desktop.type_text("ls");
     assert_eq!(left.asked(&desktop).keys, "ls");
 }
@@ -643,7 +643,7 @@ fn the_buttons_leave_room_for_the_state_in_the_smallest_window() {
     desktop.click("Forwarding");
     let rule = shell.start(&mut desktop, DATABASE);
     shell.runs(&mut desktop, &rule, 0);
-    desktop.click("Split");
+    desktop.split();
     let state = desktop.window.query_all_by_label("Open").next().unwrap().rect();
     for button in desktop.window.query_all_by_role(Role::Button) {
         let (name, place) = (button.accesskit_node().label(), button.rect());
@@ -886,7 +886,7 @@ fn statistics_are_collected_only_while_someone_looks() {
     assert_eq!(shell.asked(&desktop).metrics, [true]);
     assert!(desktop.paints("42%"), "the last minutes are still there");
 
-    desktop.click("Split");
+    desktop.split();
     let right = Shell::latest(&mut desktop);
     assert_eq!(right.asked(&desktop).metrics, [true]);
     assert!(shell.asked(&desktop).metrics.is_empty(), "someone still sees that half");
@@ -966,7 +966,7 @@ fn a_peak_that_is_not_in_the_chart_does_not_flatten_it() {
 fn a_small_window_has_room_for_all_numbers() {
     let mut desktop = Desktop::new(Options { size: Vec2::new(720.0, 480.0), ..Options::default() });
     let shell = Shell::open(&mut desktop);
-    desktop.click("Split");
+    desktop.split();
     let right = Shell::latest(&mut desktop);
     let name = "Linux 5.15.167.4-microsoft-standard-WSL2-with-a-custom-name";
     right.sends(&mut desktop, Report::System(name.into()));
@@ -1181,18 +1181,18 @@ fn scenes() -> Vec<Scene> {
         ("forwards", with_two_forwards, |desktop| drop(running(desktop))),
         ("forwards-light", light, |desktop| {
             running(desktop);
-            desktop.click("Split");
+            desktop.split();
             desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
         }),
         ("forwards-small", small, |desktop| {
             running(desktop);
-            desktop.click("Split");
+            desktop.split();
             desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
         }),
         ("statistics-small", small, |desktop| {
             statistics(desktop);
             desktop.click("Show charts");
-            desktop.click("Split");
+            desktop.split();
             desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
         }),
         ("forwards-none", without_forwards, |desktop| drop(forwards(desktop))),

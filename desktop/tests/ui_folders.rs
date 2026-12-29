@@ -5,6 +5,7 @@ mod harness;
 use egui::{Key, Modifiers, Pos2, vec2};
 use harness::{CTRL, Desktop, NOW, Options, Scene, draw, listed, rows};
 use runedesk::model::{SessionDraft, SessionId};
+use runedesk::runtime::Progress;
 use runedesk::store::Library;
 
 const LAB: &str = "Lab, folder, 1 session, open";
@@ -538,4 +539,51 @@ fn pictures() {
         }),
     ];
     draw(scenes);
+}
+
+#[test]
+fn opening_a_folder_gathers_lone_tabs_and_leaves_grids_alone() {
+    let mut desktop = desktop();
+    desktop.right_click("Lab");
+    assert!(!desktop.shows("Open in a grid"));
+    desktop.press(Key::Escape);
+    let build = desktop.open("build");
+    desktop.click("Sessions");
+    desktop.clear("Search sessions or commands");
+    for count in [2, 4] {
+        desktop.right_click("Servers");
+        desktop.click("Open in a grid");
+        let connections = desktop.connects();
+        assert_eq!(connections.len(), count);
+        assert_eq!(connections[count - 2].target.session.fields.name, "build");
+        assert_eq!(connections[count - 1].target.session.fields.name, "nas");
+        assert_eq!(connections[0].connection, build.connection);
+        assert!(desktop.paints("Servers ⏐ 2"));
+        let first = &connections[count - 2];
+        if count > 2 {
+            desktop.report(first, Progress::Opened);
+        }
+        desktop.type_text("first");
+        assert_eq!(desktop.typed(first), "first");
+        desktop.click("Sessions");
+    }
+    assert!(desktop.ended().is_empty());
+}
+
+#[test]
+fn a_missing_username_does_not_keep_the_rest_of_the_folder_waiting() {
+    let prepare = Box::new(|store: &mut runedesk::store::Store| {
+        let mut fields = SessionDraft::new().fields;
+        fields.name = "unfinished".into();
+        fields.host = "unknown.example".into();
+        fields.folder = Some("Servers".into());
+        fields.username = None;
+        store.create_sessions(vec![(SessionId::generate(), fields)], NOW).unwrap();
+    });
+    let mut desktop = Desktop::new(Options { prepare, ..Options::default() });
+    desktop.right_click("Servers");
+    desktop.click("Open in a grid");
+    assert_eq!(desktop.connects().len(), 2);
+    assert!(desktop.paints("Servers ⏐ 3"));
+    assert!(desktop.shows("Enter a username."));
 }

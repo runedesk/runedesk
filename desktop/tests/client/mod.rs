@@ -228,7 +228,7 @@ impl Client {
 
     /// Another attempt in the same tab, after the last one ended.
     pub fn retry(&mut self, last: Attempt) -> Attempt {
-        let tab = self.workspace.tabs().iter().find(|tab| tab.connection == last.connection);
+        let tab = self.workspace.tabs().find(|tab| tab.connection == last.connection);
         let tab = tab.unwrap().id;
         let ended = runedesk::workspace::TabState::Ended(None);
         self.workspace.set_state(last.connection, ended);

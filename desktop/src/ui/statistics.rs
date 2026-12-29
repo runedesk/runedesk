@@ -17,6 +17,7 @@ use super::widgets::{self, count};
 use super::{Action, Scene};
 use crate::files::size;
 use crate::metrics::{self, History, KEPT, Report, Sample, Usage};
+use crate::model::Protocol;
 use crate::runtime::Input;
 use crate::workspace::{ConnectionId, Tab, TabState};
 
@@ -106,6 +107,11 @@ impl Measure {
     }
 }
 
+/// Reserve the room even while connecting, so the terminal starts at its final size.
+pub fn has_statistics(scene: &Scene, tab: &Tab) -> bool {
+    tab.session.fields.protocol == Protocol::Ssh && scene.library.settings.show_statistics
+}
+
 /// The statistics of one tab.
 #[derive(Default)]
 pub struct Statistics {
@@ -168,18 +174,23 @@ impl Statistics {
     }
 
     /// Whether there never were any numbers and none will come.
-    pub fn has_nothing(&self) -> bool {
+    fn has_nothing(&self) -> bool {
         self.problem.is_some() && self.history.latest().is_none()
     }
 
-    /// Shows the latest numbers in one line. `name` says whose they are if that
-    /// is not clear. Returns whether someone wants to see or hide the charts.
+    /// In a grid the charts keep their place even on a pane without numbers.
+    pub fn can_chart(&self, grid: bool) -> bool {
+        grid || !self.has_nothing()
+    }
+
+    /// Shows the latest numbers in one line. Returns whether someone wants to
+    /// see or hide the charts.
     pub fn bar(
         &mut self,
         ui: &mut Ui,
         scene: &mut Scene,
         tab: &Tab,
-        name: Option<&str>,
+        grid: bool,
         has_charts: bool,
     ) -> bool {
         let tools = self.limits.tools(scene, tab);
@@ -191,7 +202,7 @@ impl Statistics {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_nothing = self.has_nothing();
             let mut toggle = false;
-            if !has_nothing {
+            if self.can_chart(grid) {
                 let (icon, name) = match has_charts {
                     true => (Icon::ChevronDown, "Hide charts"),
                     false => (Icon::ChevronUp, "Show charts"),
@@ -206,13 +217,17 @@ impl Statistics {
                     toggle |= self.limits.small(ui, scene, self.history.latest(), &tools);
                     return;
                 }
-                if let Some(name) = name.filter(|_| !has_tools || width >= 1160.0) {
+                if grid && (!has_tools || width >= 1160.0) {
                     ui.scope(|ui| {
                         ui.set_max_width(160.0);
-                        let name = RichText::new(name).size(12.5).strong();
+                        let name = RichText::new(&tab.session.fields.name).size(12.5).strong();
                         ui.add(Label::new(name).truncate());
                     });
                     ui.add_space(6.0);
+                }
+                if !has_statistics(scene, tab) {
+                    widgets::note(ui, "No statistics for this session.");
+                    return;
                 }
                 if !has_nothing {
                     toggle |= self.gauges(ui, is_wide, is_narrow);

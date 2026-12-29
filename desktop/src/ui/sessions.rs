@@ -915,6 +915,13 @@ fn delete_folder(scene: &mut Scene, name: &str) {
 }
 
 fn folder_menu(menu: &mut MenuUi<'_>, scene: &mut Scene, name: &str) {
+    if !scene.is_narrow
+        && (2..=crate::workspace::MAX_PANES)
+            .contains(&scene.library.sessions_in(Some(name)).count())
+        && menu.item("Open in a grid").clicked()
+    {
+        scene.actions.push(Action::OpenGrid(name.to_owned()));
+    }
     if menu.item("New session here").clicked() {
         let folder = Some(name.to_owned());
         let fields = SessionFields { folder, ..SessionDraft::new().fields };

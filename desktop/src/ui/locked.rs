@@ -90,7 +90,7 @@ impl LockScreen {
         ui.add(Icon::Lock.image(tokens(ui.ctx()).muted_foreground, 36.0));
         let font = TextRole::Title2.font_id(ui.ctx());
         ui.label(RichText::new("RuneDesk is locked").font(font));
-        if scene.workspace.tabs().iter().any(|tab| tab.state.is_live()) {
+        if scene.workspace.tabs().any(|tab| tab.state.is_live()) {
             widgets::note(ui, "Open connections keep running.");
         }
         ui.add_space(6.0);

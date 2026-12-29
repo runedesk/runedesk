@@ -203,7 +203,8 @@ impl View {
         self.tell_focus(scene, target, focused);
         if scene.is_phone {
             self.touch(ui, scene, target, &layout, &response, keys);
-        } else {
+        } else if scene.drag.is_none() {
+            // A program that follows every move must not hear a tab being dragged over it.
             self.mouse(ui, scene, target, &layout, &response, &mut wanted);
         }
 

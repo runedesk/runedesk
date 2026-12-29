@@ -189,7 +189,8 @@ fn a_shell_shows_its_files_when_someone_asks_and_never_notices() {
 #[test]
 fn a_session_for_files_shows_them_at_once_and_has_no_terminal() {
     let (mut desktop, remote) = nas(Options::default());
-    for shell_only in ["Search the output", "Split", "Files"] {
+    assert!(desktop.shows("Split"));
+    for shell_only in ["Search the output", "Files"] {
         assert!(desktop.window.query_by_role_and_label(Role::Button, shell_only).is_none());
     }
     assert!(desktop.window.query_by_role(Role::Terminal).is_none());
@@ -1575,7 +1576,7 @@ fn files_of_another_server_are_not_taken_for_the_ones_of_this() {
 #[test]
 fn each_half_of_a_split_has_files_of_its_own() {
     let (mut desktop, left) = build(Options::default());
-    desktop.click("Split");
+    desktop.split();
     let right = Host { connect: desktop.connects().pop().unwrap() };
     assert_ne!(left.connect.connection, right.connect.connection);
     desktop.report(&right.connect, Progress::Opened);
@@ -1614,7 +1615,7 @@ fn closing_the_files_of_a_split_closes_them_for_both_halves() {
     // The first click on Files is in the left half, which gets the drawer by it.
     for buttons in [&["Files", "Files"][..], &["Close the drawer"]] {
         let (mut desktop, _left) = build(Options::default());
-        desktop.click("Split");
+        desktop.split();
         let right = Host { connect: desktop.connects().pop().unwrap() };
         desktop.report(&right.connect, Progress::Opened);
         right.arrive(&mut desktop, "/srv", &["www/"]);
@@ -2178,7 +2179,7 @@ fn scenes() -> Vec<Scene> {
         ("files-drawer", Options::default, |desktop| drop(in_drawer(desktop))),
         ("files-drawer-light", light, |desktop| {
             let remote = in_drawer(desktop);
-            desktop.click("Split");
+            desktop.split();
             desktop.report(&desktop.connects().pop().unwrap(), Progress::Opened);
             drop(remote);
         }),
@@ -2288,4 +2289,29 @@ fn scenes() -> Vec<Scene> {
             desktop.print(&remote.connect, "\x1b]7;file://db.example/srv\x07");
         }),
     ]
+}
+
+#[test]
+fn a_file_list_moves_from_its_tab_and_back_without_starting_over() {
+    let (mut desktop, files) = nas(Options::default());
+    desktop.press(Key::ArrowDown);
+    assert_eq!(desktop.selected().as_deref(), Some("src"));
+    desktop.open("build");
+    desktop.click("Split");
+    desktop.type_text("nas");
+    desktop.press(Key::Enter);
+    assert_eq!(desktop.selected().as_deref(), Some("src"));
+    let menu = desktop
+        .window
+        .query_all_by_label("Session menu")
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap();
+    menu.click();
+    desktop.window.run_ok();
+    desktop.click("Move to its own tab");
+    assert_eq!(desktop.selected().as_deref(), Some("src"));
+    desktop.press(Key::Enter);
+    let (_, work) = files.order(&desktop);
+    assert!(matches!(work, Work::Open(_) | Work::List(Some(_))));
+    assert_eq!(desktop.connects().len(), 2);
 }

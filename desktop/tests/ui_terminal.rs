@@ -223,7 +223,7 @@ fn a_key_is_judged_by_what_is_trusted_when_someone_looks_at_it() {
     let mut desktop = Desktop::new(shared());
     desktop.type_text("web-a");
     desktop.press(Key::Enter);
-    desktop.click("Split");
+    desktop.split();
     let connects = desktop.connects();
     let [left, right] = &connects[..] else { panic!("{} connections", connects.len()) };
     // Both halves meet a server that nobody knows, and one gets another key.
@@ -244,7 +244,7 @@ fn a_key_is_judged_by_what_is_trusted_when_someone_looks_at_it() {
     let mut desktop = Desktop::new(shared());
     desktop.type_text("web-a");
     desktop.press(Key::Enter);
-    desktop.click("Split");
+    desktop.split();
     let connects = desktop.connects();
     for connect in &connects {
         desktop.report(connect, Progress::Asked(offer(Standing::New)));
@@ -387,7 +387,7 @@ fn answers_that_were_wiped_are_typed_again_from_the_first() {
     }
     // Nothing is wiped on the way to the other half of a split and back.
     let (mut desktop, connect) = asked(shared(), prompts(&[("One", false), ("Two", false)]));
-    desktop.click("Split");
+    desktop.split();
     desktop.press_with(CTRL_SHIFT, Key::Tab);
     desktop.type_text("first");
     desktop.press(Key::Enter);
@@ -402,7 +402,7 @@ fn answers_that_were_wiped_are_typed_again_from_the_first() {
 #[test]
 fn the_half_in_front_is_the_one_with_the_keyboard() {
     let (mut desktop, left) = asked(shared(), prompts(&[("Left", false)]));
-    desktop.click("Split");
+    desktop.split();
     let right = desktop.connects().pop().unwrap();
     // This one has nothing yet that could take the keyboard.
     desktop.press_with(CTRL_SHIFT, Key::Tab);
@@ -434,7 +434,7 @@ fn a_field_that_is_scrolled_away_loses_the_keyboard_with_its_half() {
     let small = Options { size: vec2(720.0, 420.0), ..shared() };
     let questions = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"].map(|it| (it, true));
     let (mut desktop, _) = asked(small, prompts(&questions));
-    desktop.click("Split");
+    desktop.split();
     desktop.press_with(CTRL_SHIFT, Key::Tab);
     desktop.type_text("a");
     desktop.window.hover_at(egui::pos2(150.0, 300.0));
@@ -761,7 +761,7 @@ fn a_split_has_two_connections_and_one_keyboard() {
     let mut desktop = Desktop::new(shared());
     let left = desktop.open("web-a");
     let wide = left.terminal.lock().size();
-    desktop.click("Split");
+    desktop.split();
     let right = desktop.connects().pop().unwrap();
     assert_eq!(right.target.session.id, left.target.session.id);
     assert!(right.connection != left.connection);
@@ -772,7 +772,7 @@ fn a_split_has_two_connections_and_one_keyboard() {
     desktop.print(&left, "on the left");
     desktop.print(&right, "on the right");
     assert_eq!(desktop.terminals("web-a"), ["on the left", "on the right"]);
-    assert!(!desktop.shows("Split"), "two halves are all there is");
+    assert!(desktop.shows("Split"));
 
     desktop.inputs(&left);
     desktop.type_text("r");
@@ -789,13 +789,59 @@ fn a_split_has_two_connections_and_one_keyboard() {
     desktop.type_text("still here");
     assert_eq!(desktop.typed(&right), "still here");
     assert_eq!(right.terminal.lock().size(), wide);
-    desktop.click("Split");
+    desktop.split();
     let third = desktop.connects().pop().unwrap();
     desktop.report(&third, Progress::Opened);
     assert_eq!(desktop.terminals("web-a").len(), 2, "it can be split again");
     desktop.press_with(CTRL, Key::W);
     desktop.press_with(CTRL, Key::W);
     assert_eq!(desktop.selected().as_deref(), Some("web-a"), "back to the list");
+}
+
+#[test]
+fn the_wheel_scrolls_the_terminal_under_it_without_taking_the_keyboard() {
+    let mut desktop = Desktop::new(shared());
+    let left = desktop.open("web-a");
+    desktop.split();
+    let right = desktop.connects().pop().unwrap();
+    desktop.report(&right, Progress::Opened);
+    for connect in [&left, &right] {
+        desktop.print(connect, &"line\r\n".repeat(100));
+    }
+    let at = desktop.place("Terminal, web-a").center();
+    desktop.window.hover_at(at);
+    desktop.window.event(Input_::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    desktop.window.run_ok();
+    assert!(left.terminal.lock().scroll_position().0 > 0);
+    assert_eq!(right.terminal.lock().scroll_position().0, 0);
+    desktop.type_text("right");
+    assert_eq!(desktop.typed(&left), "");
+    assert_eq!(desktop.typed(&right), "right");
+}
+
+#[test]
+fn dragging_a_tab_over_a_program_that_tracks_the_mouse_stays_here() {
+    let mut desktop = Desktop::new(shared());
+    desktop.open("web-b");
+    let shell = desktop.open("web-a");
+    desktop.print(&shell, "\x1b[?1003h\x1b[?1006h");
+    let from = desktop.place("web-b, Open").center();
+    let to = desktop.place("Terminal, web-a").center();
+    desktop.window.drag_at(from);
+    desktop.window.run_ok();
+    desktop.inputs(&shell);
+    desktop.window.hover_at(to);
+    desktop.window.run_ok();
+    assert_eq!(desktop.typed(&shell), "");
+    desktop.window.drop_at(to);
+    desktop.window.run_ok();
+    assert_eq!(desktop.typed(&shell), "");
 }
 
 #[test]
@@ -1388,7 +1434,7 @@ fn an_edit_does_not_change_where_an_open_tab_leads() {
     let connect = desktop.open("web-a");
     edit_in_front(&mut desktop, "Host", "elsewhere.example");
     // Beside it goes the same server, not the new one.
-    desktop.click("Split");
+    desktop.split();
     let beside = desktop.connects().pop().unwrap();
     assert_eq!(beside.target.session.fields.host, "web-a.example");
     desktop.report(&beside, Progress::Asked(password(None)));
@@ -1435,7 +1481,7 @@ fn a_question_gets_the_keyboard_whenever_it_is_in_front() {
 
     // Two at once: the half in front has it.
     desktop.report(&connect, Progress::Asked(password(None)));
-    desktop.click("Split");
+    desktop.split();
     let right = desktop.connects().pop().unwrap();
     desktop.report(&right, Progress::Asked(password(None)));
     desktop.press_with(CTRL_SHIFT, Key::Tab);
@@ -1546,7 +1592,7 @@ fn a_secret_someone_looked_at_is_masked_again() {
 fn a_split_is_as_alive_as_its_livelier_half() {
     let mut desktop = Desktop::new(shared());
     let left = desktop.open("web-a");
-    desktop.click("Split");
+    desktop.split();
     let right = desktop.connects().pop().unwrap();
     desktop.report(&right, Progress::Opened);
     desktop.print(&left, "left");
@@ -1596,7 +1642,7 @@ fn a_match_survives_no_other_size_of_the_pane() {
     desktop.window.set_size(Vec2::new(720.0, 480.0));
     desktop.window.run_ok();
     find(&mut desktop);
-    desktop.click("Split");
+    desktop.split();
     desktop.press(Key::Enter);
     assert_eq!(desktop.connects().len(), 2);
 }
@@ -1923,10 +1969,11 @@ fn the_picker_splits_and_edits_the_session_in_front() {
         desktop.press(Key::Enter);
     };
     pick(&mut desktop, "split this");
+    desktop.press(Key::Enter);
     assert_eq!(desktop.connects().len(), 2);
     desktop.press_with(CTRL, Key::K);
     desktop.type_text("split this");
-    assert!(!desktop.shows("Split this session"), "two halves are all there is");
+    assert!(desktop.shows("Split this session"));
     desktop.press(Key::Escape);
     pick(&mut desktop, "edit this");
     assert_eq!(desktop.value("Name").as_deref(), Some("web-a"));
@@ -2056,7 +2103,7 @@ fn scenes() -> Vec<Scene> {
         }),
         ("terminal-split", light, |desktop| {
             work(desktop);
-            desktop.click("Split");
+            desktop.split();
             let connect = desktop.connects().pop().unwrap();
             desktop.report(&connect, Progress::Opened);
             desktop.print(&connect, "dev@web-a:~$ top\r\n");
@@ -2126,4 +2173,192 @@ fn closing_a_tab_that_is_not_in_front_changes_nothing_else() {
     desktop.type_text("x");
     assert_eq!(desktop.typed(&first), "x");
     assert_eq!(desktop.ended(), [second.connection]);
+}
+
+fn servers(count: usize, theme: runedesk::model::Theme) -> Options {
+    use runedesk::model::{SessionDraft, SessionId};
+    let prepare = move |store: &mut Store| {
+        let mut settings = store.load().unwrap().settings;
+        settings.theme = theme;
+        settings.show_sidebar = true;
+        store.save_settings(&settings).unwrap();
+        let names = [
+            "web", "api", "build", "db", "cache", "queue", "auth", "search", "logs", "images",
+            "media", "mail", "jobs", "edge", "proxy", "backup",
+        ];
+        let sessions = names
+            .into_iter()
+            .take(count)
+            .map(|name| {
+                let mut fields = SessionDraft::new().fields;
+                fields.name = name.to_owned();
+                fields.host = format!("{name}.example");
+                fields.username = Some("dev".into());
+                fields.folder = Some("Production".into());
+                (SessionId::generate(), fields)
+            })
+            .collect();
+        store.create_sessions(sessions, NOW).unwrap();
+    };
+    Options {
+        fixture: None,
+        size: vec2(1280.0, 800.0),
+        prepare: Box::new(prepare),
+        ..Options::default()
+    }
+}
+
+fn grid(desktop: &mut Desktop) {
+    desktop.right_click("Production");
+    desktop.click("Open in a grid");
+    for (i, connect) in desktop.connects().iter().enumerate() {
+        desktop.report(connect, Progress::Opened);
+        let name = &connect.target.session.fields.name;
+        let mut text = format!("\x1b[1;32mdev@{name}\x1b[0m:~$ tail -f app.log\r\n");
+        for second in 0..12 {
+            let ms = 12 + (i * 17 + second * 5) % 63;
+            text.push_str(&format!("09:42:{second:02} GET / \x1b[32m200\x1b[0m {ms}ms\r\n"));
+        }
+        desktop.print(connect, &text);
+    }
+}
+
+#[test]
+#[ignore = "draws pictures and checks nothing"]
+fn grid_pictures() {
+    use runedesk::model::Theme::{Dark, Light};
+    harness::draw(vec![
+        ("terminal-grid-4-light", || servers(4, Light), grid),
+        ("terminal-grid-4-dark", || servers(4, Dark), grid),
+        ("terminal-grid-9-light", || servers(9, Light), grid),
+        ("terminal-grid-9-dark", || servers(9, Dark), grid),
+        ("terminal-grid-16-light", || servers(16, Light), grid),
+        ("terminal-grid-16-dark", || servers(16, Dark), grid),
+        (
+            "terminal-grid-drag",
+            || servers(4, Dark),
+            |desktop| {
+                grid(desktop);
+                desktop.press_with(CTRL, Key::K);
+                desktop.type_text("duplicate");
+                desktop.press(Key::Enter);
+                let copy = desktop.connects().pop().unwrap();
+                desktop.report(&copy, Progress::Opened);
+                desktop
+                    .window
+                    .query_all_by_role(egui::Role::Tab)
+                    .find(|tab| tab.accesskit_node().label().unwrap().starts_with("Production"))
+                    .unwrap()
+                    .click();
+                desktop.window.run_ok();
+                let from = desktop
+                    .window
+                    .query_all_by_role(egui::Role::Tab)
+                    .find(|tab| {
+                        tab.accesskit_node()
+                            .label()
+                            .unwrap()
+                            .starts_with(&copy.target.session.fields.name)
+                    })
+                    .unwrap()
+                    .rect()
+                    .center();
+                desktop.window.drag_at(from);
+                desktop.window.run_ok();
+                desktop.window.hover_at(egui::pos2(920.0, 200.0));
+            },
+        ),
+    ]);
+}
+
+#[test]
+fn sixteen_terminals_still_have_their_own_buttons_and_cells() {
+    let mut desktop = Desktop::new(servers(16, runedesk::model::Theme::Dark));
+    grid(&mut desktop);
+    assert_eq!(desktop.connects().len(), 16);
+    for size in [vec2(1280.0, 800.0), vec2(480.0, 320.0)] {
+        desktop.window.set_size(size);
+        desktop.window.run_ok();
+        assert!(!desktop.shows("Split"));
+        let panes: Vec<_> = desktop
+            .window
+            .query_all_by_role(egui::Role::Terminal)
+            .map(|node| node.rect())
+            .collect();
+        assert_eq!(panes.len(), 16);
+        for pane in panes {
+            let bar = pane.with_max_y(pane.top()).with_min_y(pane.top() - 34.0);
+            let buttons: Vec<_> = desktop
+                .window
+                .query_all_by_role(egui::Role::Button)
+                .filter(|button| bar.contains(button.rect().center()))
+                .collect();
+            assert!(
+                buttons.iter().any(
+                    |button| button.accesskit_node().label().as_deref() == Some("Session menu")
+                )
+            );
+            for (i, button) in buttons.iter().enumerate() {
+                let rect = button.rect();
+                assert!(bar.contains_rect(rect), "{bar:?} {rect:?}");
+                assert!(buttons[..i].iter().all(|other| !other.rect().intersects(rect)));
+            }
+        }
+        for connect in desktop.connects() {
+            let size = connect.terminal.lock().size();
+            assert!(size.columns > 0 && size.lines > 0);
+        }
+    }
+}
+
+#[test]
+fn a_full_grid_refuses_a_drop_without_detaching_the_other_tab() {
+    let mut desktop = Desktop::new(servers(16, runedesk::model::Theme::Light));
+    grid(&mut desktop);
+    desktop.click("New tab");
+    desktop.press(Key::Enter);
+    desktop
+        .window
+        .query_all_by_role(egui::Role::Tab)
+        .find(|tab| tab.accesskit_node().label().unwrap().starts_with("Production"))
+        .unwrap()
+        .click();
+    desktop.window.run_ok();
+    let from = desktop
+        .window
+        .query_all_by_role(egui::Role::Tab)
+        .find(|tab| tab.accesskit_node().label().unwrap().starts_with("Local terminal"))
+        .unwrap()
+        .rect()
+        .center();
+    let to = egui::pos2(600.0, 200.0);
+    desktop.window.drag_at(from);
+    desktop.window.run_ok();
+    desktop.window.hover_at(to);
+    desktop.window.run_ok();
+    assert!(desktop.paints("Not enough room in this grid"));
+    desktop.window.drop_at(to);
+    desktop.window.run_ok();
+    assert_eq!(desktop.window.query_all_by_role(egui::Role::Tab).count(), 2);
+    assert_eq!(desktop.window.output().viewport_output.len(), 1);
+}
+
+#[test]
+fn a_password_goes_only_to_the_pane_in_front_of_three_questions() {
+    let (mut desktop, first) = asked(shared(), password(None));
+    desktop.split();
+    let second = desktop.connects().pop().unwrap();
+    desktop.report(&second, Progress::Asked(offer(Standing::New)));
+    desktop.split();
+    let third = desktop.connects().pop().unwrap();
+    desktop.report(&third, Progress::Asked(password(None)));
+    desktop.type_text("third");
+    desktop.press(Key::Enter);
+    assert_eq!(given(&desktop, &third), [["third"]]);
+    assert!(given(&desktop, &first).is_empty());
+    assert!(!desktop.inputs(&second).iter().any(|input| matches!(input, Input::Trust(_))));
+    desktop.press_with(CTRL_SHIFT, Key::Tab);
+    desktop.type_text("first");
+    desktop.press(Key::Enter);
+    assert_eq!(given(&desktop, &first), [["first"]]);
 }

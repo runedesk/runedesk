@@ -148,7 +148,7 @@ impl Windows {
                         .core
                         .workspace
                         .owner(*connection)
-                        .and_then(|id| self.core.workspace.tab(id))
+                        .and_then(|id| self.core.workspace.grid(id))
                         && tab.window != Window::Main
                     {
                         ctx.request_repaint_of(viewport(tab.window));
@@ -173,9 +173,10 @@ impl Windows {
             // A visible child uses its own clipboard. A hidden one has no
             // callback to pick up a last copy that was still on its way.
             let owner = self.core.workspace.owner(connection);
-            if owner.and_then(|id| self.core.workspace.tab(id)).is_some_and(|tab| {
-                tab.window == Window::Main || !self.core.workspace.is_visible(tab.id)
-            }) {
+            if let Some(id) = owner
+                && let Some(grid) = self.core.workspace.grid(id)
+                && (grid.window == Window::Main || !self.core.workspace.is_visible(id))
+            {
                 self.copied_there(ctx, connection);
             }
         }
@@ -251,10 +252,16 @@ impl Windows {
     }
 
     fn copy_from_child(&mut self, ctx: &Context, window: Window) {
-        if let Some(tab) = self.core.workspace.front(window)
-            && tab.session.fields.protocol == crate::model::Protocol::Rdp
-        {
-            self.copied_there(ctx, tab.connection);
+        // A copy may still be on its way from the desktop just left.
+        let desktops: Vec<_> = self
+            .core
+            .workspace
+            .in_window(window)
+            .filter(|tab| tab.session.fields.protocol == crate::model::Protocol::Rdp)
+            .map(|tab| tab.connection)
+            .collect();
+        for connection in desktops {
+            self.copied_there(ctx, connection);
         }
     }
 
@@ -301,6 +308,7 @@ impl Windows {
     }
 
     fn retire(&mut self, ctx: &Context, window: Window) {
+        self.screens.palettes.remove(&window);
         self.placements.remove(&window);
         self.core.clipboard_for.remove(&viewport(window));
         ctx.send_viewport_cmd_to(viewport(window), ViewportCommand::Visible(false));
@@ -330,7 +338,7 @@ impl Windows {
     }
 
     pub(super) fn close(&mut self, ctx: &Context, tab: TabId) {
-        let Some(window) = self.core.workspace.tab(tab).map(|tab| tab.window) else { return };
+        let Some(window) = self.core.workspace.grid(tab).map(|grid| grid.window) else { return };
         self.core.close(tab);
         if window != Window::Main && self.core.workspace.front(window).is_none() {
             self.leave(ctx, window);
@@ -343,7 +351,7 @@ impl Windows {
     fn show(&mut self, ui: &mut Ui, window: Window, frame: Option<&eframe::Frame>) {
         let ctx = ui.ctx();
         let raw_keys = self.core.services.raw_keys.take_for(viewport(window));
-        self.clipboard_read(ctx);
+        self.clipboard_read(ctx, window);
         self.notice_activity(ctx, &raw_keys);
         let Some(mut scene) = self.core.scene() else {
             match &self.core.shelf {
@@ -380,12 +388,8 @@ impl Windows {
             self.screens.detached(ui, &mut scene);
         }
         let full = ui.input(|input| input.viewport().fullscreen == Some(true));
-        let claim = match (scene.on_desktop, full) {
-            (false, _) => Claim::Nothing,
-            (true, false) => Claim::InWindow,
-            (true, true) => Claim::FullScreen,
-        };
-        self.core.services.raw_keys.claim_for(viewport(window), claim);
+        let desktop = scene.on_desktop;
+        let previous = scene.front().map(|tab| tab.id);
         for action in scene.actions {
             let locks = matches!(action, Action::Lock);
             self.perform(ui.ctx(), action, frame);
@@ -393,6 +397,22 @@ impl Windows {
                 break;
             }
         }
+        // Even in one viewport, the rest of a held key belongs to the old desktop.
+        let current = self.core.workspace.front(window).map(|tab| tab.id);
+        let keys = &self.core.services.raw_keys;
+        if current != previous {
+            keys.claim_for(viewport(window), Claim::Nothing);
+        }
+        let claim = match (desktop, full) {
+            (Some(id), _) if Some(id) != current => Claim::Nothing,
+            (Some(_), true) => Claim::FullScreen,
+            (Some(_), false) => Claim::InWindow,
+            (None, _) => Claim::Nothing,
+        };
+        keys.claim_for(viewport(window), claim);
+        self.screens
+            .palettes
+            .retain(|window, palette| palette.belongs_to(&self.core.workspace, *window));
         if !main {
             return;
         }
@@ -405,7 +425,7 @@ impl Windows {
 
 impl Screens {
     fn detached(&mut self, ui: &mut Ui, scene: &mut Scene) {
-        scene.dialog = self.panes.has_dialog(scene);
+        scene.dialog = self.panes.has_dialog(scene) || self.palettes.contains_key(&scene.window);
         if !scene.dialog {
             self.shortcuts(ui.ctx(), scene);
         }
@@ -425,5 +445,6 @@ impl Screens {
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
             .show(ui, |ui| self.panes.show(ui, scene));
         self.panes.dialogs(ui.ctx(), scene);
+        self.show_picker(ui.ctx(), scene);
     }
 }

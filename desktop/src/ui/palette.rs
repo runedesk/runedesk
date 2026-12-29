@@ -16,7 +16,7 @@ use super::{pane, widgets};
 use crate::librarian::Request;
 use crate::model::{LOCAL_TERMINAL, Session, SessionFields, SessionId};
 use crate::search::{self, Filter};
-use crate::workspace::TabId;
+use crate::workspace::{TabId, Window, Workspace};
 
 /// Something a search can find.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +46,7 @@ pub enum Jump {
     Duplicate(TabId),
     Detach(TabId),
     Split(TabId),
+    Repeat(TabId),
     Edit(SessionId),
 }
 
@@ -95,6 +96,7 @@ impl Jump {
             Self::Detach(_) => "Detach this tab",
             Self::Duplicate(_) => "Duplicate this session",
             Self::Split(_) => "Split this session",
+            Self::Repeat(_) => "Same session again",
             Self::Edit(_) => "Edit this session",
         };
         label.into()
@@ -111,7 +113,7 @@ impl Jump {
             Self::Lock => Icon::Lock,
             Self::Shortcuts => Icon::Bolt,
             Self::Detach(_) => Icon::Monitor,
-            Self::Duplicate(_) => Icon::Copy,
+            Self::Duplicate(_) | Self::Repeat(_) => Icon::Copy,
             Self::Split(_) => Icon::Split,
             Self::Rename(_) | Self::Edit(_) => Icon::Edit,
         }
@@ -140,6 +142,7 @@ impl Jump {
             Self::Detach(tab) => Action::Detach(*tab, None),
             Self::Duplicate(tab) => Action::Duplicate(*tab),
             Self::Split(tab) => Action::Split(*tab),
+            Self::Repeat(tab) => Action::Repeat(*tab),
             Self::Edit(id) => Action::Edit(id.clone()),
         }
     }
@@ -202,6 +205,7 @@ pub fn paint_jump(ui: &mut Ui, rect: Rect, jump: &Jump) {
 /// The search over the tab in front.
 #[derive(Default)]
 pub struct Palette {
+    after: Option<TabId>,
     query: String,
     selected: usize,
     /// What was picked in the last pass.
@@ -212,12 +216,28 @@ const ROW: f32 = 40.0;
 const ROWS: f32 = 9.0;
 
 impl Palette {
+    pub fn split(after: TabId) -> Self {
+        Self { after: Some(after), ..Self::default() }
+    }
+
+    pub fn belongs_to(&self, workspace: &Workspace, window: Window) -> bool {
+        self.after.is_none_or(|id| workspace.front(window).is_some_and(|tab| tab.id == id))
+    }
+
     /// Returns whether it stays open.
     pub fn show(&mut self, ctx: &Context, scene: &mut Scene) -> bool {
+        if self.after.is_some() && scene.is_narrow {
+            return false;
+        }
         // Once it is gone, it gives the keyboard back to what had it before. Whatever
         // comes in front now has to come after that, or it would lose the keyboard.
         if let Some(entry) = self.chosen.take() {
-            scene.actions.push(entry.action());
+            let action = match (self.after, entry) {
+                (Some(tab), Entry::Session(id)) => Action::Add(tab, Some(id)),
+                (Some(tab), Entry::Jump(Jump::LocalTerminal)) => Action::Add(tab, None),
+                (_, entry) => entry.action(),
+            };
+            scene.actions.push(action);
             return false;
         }
         // Taken before the search field can use them, and followed once it has
@@ -225,17 +245,23 @@ impl Palette {
         let commands = keys::pressed(ctx, Place::Results);
         let mut moved = !commands.is_empty();
         let mut open = true;
-        Dialog::new("palette")
+        Dialog::new(("palette", scene.window, self.after))
             .width(620.0)
             .margin_top(72.0)
             .close_button(false)
             .padding(12.0)
             .show(ctx, &mut open, |ui| {
+                let label = if let Some(tab) = self.after.and_then(|id| scene.workspace.tab(id)) {
+                    widgets::heading(ui, &format!("Open beside {}", tab.title()));
+                    "Search sessions"
+                } else {
+                    "Search sessions or commands"
+                };
                 let search = Input::search(&mut self.query)
-                    .id(Id::unique("palette-search"))
+                    .id(Id::unique("palette-search").with(scene.window))
                     .clear_on_escape(false)
-                    .placeholder("Search sessions or commands…")
-                    .accessibility_label("Search sessions or commands")
+                    .placeholder(format!("{label}…"))
+                    .accessibility_label(label)
                     .show(ui);
                 if search.response.changed() {
                     self.selected = 0;
@@ -255,7 +281,7 @@ impl Palette {
                     widgets::note(ui, "Nothing found. Press Esc to go back.");
                 }
                 let rows = Rows {
-                    id: Id::unique("palette-results"),
+                    id: Id::unique("palette-results").with(scene.window),
                     height: ROW,
                     count: entries.len(),
                     view: ROW * ROWS,
@@ -280,6 +306,17 @@ impl Palette {
     /// What the search finds. Before anything is typed, everything that opens in a tab
     /// and then every other command.
     fn entries(&self, scene: &Scene) -> Vec<Entry> {
+        if let Some(tab) = self.after {
+            let choices =
+                [Some(Jump::Repeat(tab)), scene.has_shell().then_some(Jump::LocalTerminal)];
+            let choices = choices.into_iter().flatten().filter(|choice| {
+                self.query.trim().is_empty() || search::names(&choice.label(), &self.query)
+            });
+            let found = search::matching(&scene.library.sessions, &Filter::default(), &self.query);
+            let sessions =
+                found.close.into_iter().chain(found.fuzzy).map(|s| Entry::Session(s.id.clone()));
+            return choices.map(Entry::Jump).chain(sessions).collect();
+        }
         let found = entries(scene, &Filter::default(), &self.query);
         if !self.query.trim().is_empty() {
             return found;

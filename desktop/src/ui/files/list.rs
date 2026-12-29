@@ -261,8 +261,8 @@ impl List {
         ui.new_child(UiBuilder::new().max_rect(columns.icon)).add(icon.image(color, 16.0));
         widgets::line(ui, columns.name, &name, Weight::Medium.font_id(13.0), theme.foreground);
         let small = FontId::proportional(12.0);
-        if let Some(size) = size {
-            widgets::line(ui, columns.size, &size, small.clone(), theme.muted_foreground);
+        if let (Some(area), Some(size)) = (columns.size, size) {
+            widgets::line(ui, area, &size, small.clone(), theme.muted_foreground);
         }
         if let (Some(area), Some(changed)) = (columns.changed, changed) {
             widgets::line(ui, area, &changed, small, theme.muted_foreground);
@@ -359,7 +359,7 @@ fn menu(list: &Response, tab: TabId, kind: Kind) -> Option<Choice> {
 struct Columns {
     icon: Rect,
     name: Rect,
-    size: Rect,
+    size: Option<Rect>,
     changed: Option<Rect>,
     mode: Option<Rect>,
     menu: Rect,
@@ -382,7 +382,7 @@ impl Columns {
         let is_wide = row.width() >= WIDE;
         let mode = is_wide.then(|| take(76.0));
         let changed = is_wide.then(|| take(108.0));
-        let size = take(58.0);
+        let size = (row.width() >= 200.0).then(|| take(58.0));
         Self {
             icon: Rect::from_center_size(icon, Vec2::splat(16.0)),
             name: part(icon.x + 16.0, end),
@@ -400,7 +400,7 @@ fn headings(ui: &mut Ui) {
     let theme = tokens(ui.ctx());
     for (area, text) in [
         (Some(columns.name), "Name"),
-        (Some(columns.size), "Size"),
+        (columns.size, "Size"),
         (columns.changed, "Changed"),
         (columns.mode, "Permissions"),
     ] {

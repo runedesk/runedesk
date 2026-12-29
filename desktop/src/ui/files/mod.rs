@@ -450,7 +450,9 @@ impl Browser {
             if room == Room::Pane {
                 self.buttons(ui, scene, tab);
             }
-            self.address(ui);
+            if ui.available_width() >= 40.0 {
+                self.address(ui);
+            }
         });
         let keyboard = keyboard && !self.menu_is_open;
         if let Some(shell) = shell {
@@ -459,7 +461,7 @@ impl Browser {
         self.about_problems(ui);
 
         let area = ui.available_rect_before_wrap();
-        let footer = area.bottom() - self.transfers.height() - STATUS;
+        let footer = (area.bottom() - self.transfers.height() - STATUS).max(area.top());
         let page = ((footer - area.top()) / list::ROW) as usize;
         for command in commands {
             self.command(scene, tab, command, page);
@@ -525,14 +527,28 @@ impl Browser {
     pub fn buttons(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let more = widgets::icon_button(ui, Icon::More, "More file actions", None);
-        self.menu_is_open = Menu::new().show(&more, |menu| self.menu(menu)).is_some();
+        let compact = ui.available_width() < 180.0;
+        let (mut upload, mut refresh) = (false, false);
+        self.menu_is_open = Menu::new()
+            .show(&more, |menu| {
+                if compact && self.listing.is_some() {
+                    upload = menu.item("Upload a file").clicked();
+                    refresh = menu.item("Refresh").clicked();
+                }
+                self.menu(menu);
+            })
+            .is_some();
         let Some(listing) = &self.listing else { return };
-        if widgets::icon_button(ui, Icon::Upload, "Upload a file", None).clicked() {
+        if !compact {
+            upload = widgets::icon_button(ui, Icon::Upload, "Upload a file", None).clicked();
+            refresh = widgets::icon_button(ui, Icon::Refresh, "Refresh", Some(Command::Refresh))
+                .clicked();
+        }
+        if upload {
             let into = Remote::UploadTo(listing.folder.clone());
             scene.actions.push(Action::PickFor(tab.connection, into));
         }
-        let refresh = Some(Command::Refresh);
-        if widgets::icon_button(ui, Icon::Refresh, "Refresh", refresh).clicked() {
+        if refresh {
             self.want(self.here());
         }
     }
@@ -606,7 +622,7 @@ impl Browser {
         let most = if ui.available_width() < 400.0 { 2 } else { 5 };
         let hidden = trail.len().saturating_sub(most);
         let mut chosen = None;
-        if hidden > 0 {
+        if hidden > 0 && ui.available_width() >= 80.0 {
             let more = widgets::named(ui.add(Button::ghost("…").small()), "Folders above");
             let menu = Menu::new().max_height(320.0).show(&more, |menu| {
                 for (place, folder) in trail[..hidden].iter().enumerate() {

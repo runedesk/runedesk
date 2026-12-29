@@ -10,6 +10,7 @@ mod files;
 mod folders;
 mod fonts;
 mod forwards;
+mod grid;
 mod hosts;
 mod icons;
 mod keys;
@@ -74,7 +75,8 @@ use crate::updates::{Aftermath, Job, Updates};
 use crate::vault::passkey::{self as passkeys, Check};
 use crate::vault::{Lock, Secret, Verified};
 use crate::workspace::{
-    ConnectionId, HostKeyOffer, Opened, Question, Tab, TabId, TabState, Window, Workspace, Zoom,
+    ConnectionId, HostKeyOffer, MAX_PANES, Opened, Position, Question, Tab, TabId, TabState,
+    Window, Workspace, Zoom,
 };
 use editor::Editor;
 pub use editor::Ticket;
@@ -162,6 +164,7 @@ enum Action {
     BringBack(Window),
     CloseTab(TabId),
     StepTab {
+        window: Window,
         forward: bool,
     },
     Retry(TabId),
@@ -171,8 +174,20 @@ enum Action {
     RenameTab(TabId, String),
     /// Opens a second connection to the same server in a tab of its own.
     Duplicate(TabId),
-    /// Opens a second connection to the same server beside this one.
+    /// Asks which session to open beside this pane.
     Split(TabId),
+    /// Opens another connection to the same session beside it.
+    Repeat(TabId),
+    /// Adds a saved session, or the local terminal, after this pane.
+    Add(TabId, Option<SessionId>),
+    /// Opens the sessions of a folder together in a new tab.
+    OpenGrid(String),
+    /// Inserts all panes of one tab before or after a pane in another.
+    Join(TabId, TabId, Position),
+    /// Moves one pane into a tab of its own in the main window.
+    Separate(TabId),
+    /// Closes every pane of the tab that contains this one.
+    CloseGrid(TabId),
     Zoom(TabId, Zoom),
     /// Passes something on to a running connection.
     Send(ConnectionId, Input),
@@ -243,10 +258,11 @@ struct Scene<'a> {
     is_narrow: bool,
     /// Whether a dialog or a tab being dragged has the keyboard.
     dialog: bool,
+    drag: Option<strip::Drag>,
     /// Whether the search in the sidebar has the keyboard.
     on_sidebar: bool,
-    /// Whether a remote desktop has the keyboard after this pass.
-    on_desktop: bool,
+    /// The remote desktop with the keyboard after this pass.
+    on_desktop: Option<TabId>,
     now: Millis,
     instant: Instant,
     zone: &'a TimeZone,
@@ -462,8 +478,9 @@ impl Core {
             is_phone: self.is_phone,
             is_narrow: self.is_narrow,
             dialog: false,
+            drag: None,
             on_sidebar: false,
-            on_desktop: false,
+            on_desktop: None,
             now: now.millis,
             instant: now.instant,
             zone: &self.services.zone,
@@ -616,8 +633,40 @@ impl Core {
         }
     }
 
+    fn gather(&mut self, after: Option<TabId>, session: Session) -> Option<TabId> {
+        let Shelf::Open(library) = &self.shelf else { return None };
+        let route = library.route(&session).unwrap_or_default();
+        // start also checks incomplete profiles. Leave the reason in that pane.
+        match self.workspace.gather(after, session, &route)? {
+            Opened::New(id, _) => {
+                self.start(id);
+                Some(id)
+            }
+            Opened::Existing(id) => {
+                self.retry(id);
+                Some(id)
+            }
+        }
+    }
+
+    fn open_grid(&mut self, name: String) {
+        let Shelf::Open(library) = &self.shelf else { return };
+        let sessions: Vec<_> = library.sessions_in(Some(&name)).cloned().collect();
+        if !(2..=MAX_PANES).contains(&sessions.len()) {
+            return;
+        }
+        let mut last = None;
+        for session in sessions {
+            last = self.gather(last, session);
+        }
+        if let Some(first) = last.and_then(|id| self.workspace.strip_entry(id)) {
+            self.workspace.rename(first, name);
+            self.workspace.focus(first);
+        }
+    }
+
     fn bring_forward(&self, ctx: &Context, id: TabId) {
-        if let Some(tab) = self.workspace.tab(id)
+        if let Some(tab) = self.workspace.grid(id)
             && tab.window != Window::Main
         {
             raise(ctx, viewport(tab.window));
@@ -692,7 +741,7 @@ impl Core {
     fn review_host_keys(&mut self) {
         let Shelf::Open(library) = &self.shelf else { return };
         let library = library.clone();
-        let waiting: Vec<_> = self.workspace.tabs().iter().filter_map(waiting_for_trust).collect();
+        let waiting: Vec<_> = self.workspace.tabs().filter_map(waiting_for_trust).collect();
         for (connection, mut offer) in waiting {
             let known = library.known_at(&offer.key.host, offer.key.port);
             match trust::standing(&known, &offer.key) {
@@ -732,21 +781,21 @@ impl Core {
     }
 
     fn close_all(&mut self) {
-        let tabs: Vec<_> = self.workspace.tabs().iter().map(|tab| tab.id).collect();
+        let tabs: Vec<_> = self.workspace.tabs().map(|tab| tab.id).collect();
         for tab in tabs {
             self.close(tab);
         }
     }
 
-    /// Moves along the strip, with Sessions as its first stop.
-    fn step_tab(&mut self, forward: bool) {
-        let mut stops = vec![None];
-        for tab in self.workspace.strip() {
-            stops.push(Some(tab.id));
-            stops.extend(self.workspace.right_half(tab.id).map(|right| Some(right.id)));
+    /// Sessions is the first stop in the main window.
+    fn step_tab(&mut self, window: Window, forward: bool) {
+        let mut stops = Vec::new();
+        if window == Window::Main {
+            stops.push(None);
         }
-        let front = self.workspace.focused().map(|tab| tab.id);
-        let current = stops.iter().position(|stop| *stop == front).unwrap_or(0);
+        stops.extend(self.workspace.in_window(window).map(|tab| Some(tab.id)));
+        let front = self.workspace.front(window).map(|tab| tab.id);
+        let Some(current) = stops.iter().position(|stop| *stop == front) else { return };
         let step = if forward { 1 } else { stops.len() - 1 };
         match stops[(current + step) % stops.len()] {
             Some(tab) => self.workspace.focus(tab),
@@ -802,7 +851,7 @@ struct Screens {
     settings: SettingsPage,
     panes: Panes,
     sidebar: Sidebar,
-    palette: Option<Palette>,
+    palettes: HashMap<Window, Palette>,
     hosts: Option<HostImport>,
     passkey: Option<PasskeyDialog>,
     /// In place of all the others while RuneDesk is locked.
@@ -822,7 +871,7 @@ struct Screens {
 impl Screens {
     /// Whether something in front of the screens takes the keyboard.
     fn has_dialog(&self, scene: &Scene) -> bool {
-        self.palette.is_some()
+        self.palettes.contains_key(&scene.window)
             || self.hosts.is_some()
             || self.passkey.is_some()
             || self.deleting.is_some()
@@ -904,6 +953,7 @@ impl Screens {
                 (Page::Settings, ..) => self.settings.show(ui, scene, &mut self.logins),
             }
         }
+        strip::finish_drag(ui.ctx(), scene);
         // Last, so the focus each one returns is not taken away again.
         self.dialogs(ui.ctx(), scene);
     }
@@ -954,28 +1004,27 @@ impl Screens {
                 Command::Search if scene.window != Window::Main => {
                     scene.actions.push(Action::ShowPicker)
                 }
-                Command::Search => self.palette = Some(Palette::default()),
+                Command::Search => {
+                    self.palettes.insert(Window::Main, Palette::default());
+                    scene.dialog = true;
+                }
                 Command::ToggleDrawer if listing => self.sessions.toggle_details(),
                 Command::CloseTab => scene.actions.extend(tab.map(Action::CloseTab)),
-                Command::NextTab | Command::PreviousTab if scene.window != Window::Main => {
-                    if let Some(front) = tab
-                        && let Some(left) = scene.workspace.strip_entry(front)
-                        && let Some(right) = scene.workspace.right_half(left)
-                    {
-                        scene.actions.push(Action::Focus(if front == left {
-                            right.id
-                        } else {
-                            left
-                        }));
-                    }
-                }
-                Command::NextTab => scene.actions.push(Action::StepTab { forward: true }),
-                Command::PreviousTab => scene.actions.push(Action::StepTab { forward: false }),
+                Command::NextTab | Command::PreviousTab => scene.actions.push(Action::StepTab {
+                    window: scene.window,
+                    forward: command == Command::NextTab,
+                }),
                 Command::Fullscreen => terminal::toggle_fullscreen(ctx),
                 Command::NewSession => scene.actions.push(Action::New(None)),
                 Command::Help => self.shortcuts = true,
                 _ => {}
             }
+        }
+    }
+
+    fn show_picker(&mut self, ctx: &Context, scene: &mut Scene) {
+        if self.palettes.get_mut(&scene.window).is_some_and(|picker| !picker.show(ctx, scene)) {
+            self.palettes.remove(&scene.window);
         }
     }
 
@@ -989,9 +1038,7 @@ impl Screens {
         if scene.visible_page().is_some() {
             self.logins.dialogs(ctx, scene);
         }
-        if self.palette.as_mut().is_some_and(|palette| !palette.show(ctx, scene)) {
-            self.palette = None;
-        }
+        self.show_picker(ctx, scene);
         if self.hosts.as_mut().is_some_and(|hosts| !hosts.show(ctx, scene)) {
             self.hosts = None;
         }
@@ -1227,7 +1274,7 @@ impl Windows {
         self.core.services.desk.send(Request::Lock);
         self.screens.hide_secrets();
         self.screens.passkey = None;
-        self.screens.palette = None;
+        self.screens.palettes.clear();
         self.screens.lock_screen = LockScreen::default();
     }
 
@@ -1639,9 +1686,9 @@ impl Windows {
 
     /// A paste comes back to the window that asked. The connection may
     /// have moved since then. Nothing else should get that paste.
-    fn clipboard_read(&mut self, ctx: &Context) {
-        let window = ctx.viewport_id();
-        let Some(&(connection, asked)) = self.core.clipboard_for.get(&window) else { return };
+    fn clipboard_read(&mut self, ctx: &Context, window: Window) {
+        let viewport = ctx.viewport_id();
+        let Some(&(connection, asked)) = self.core.clipboard_for.get(&viewport) else { return };
         let paste = ctx.input(|input| {
             input.events.iter().position(|event| {
                 matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))
@@ -1651,17 +1698,13 @@ impl Windows {
             ctx.request_repaint();
             return;
         }
-        self.core.clipboard_for.remove(&window);
-        let tab = self
-            .core
-            .workspace
-            .owner(connection)
-            .and_then(|id| self.core.workspace.tab(id))
-            .filter(|tab| viewport(tab.window) == window && !self.core.lock.is_locked());
+        self.core.clipboard_for.remove(&viewport);
+        let tab = self.core.workspace.front(window).filter(|tab| {
+            tab.connection == connection && tab.state.is_live() && !self.core.lock.is_locked()
+        });
         // A terminal takes it from the events itself.
         if let Some(tab) = tab
             && tab.session.fields.protocol.has_terminal()
-            && self.core.workspace.front(tab.window).is_some_and(|front| front.id == tab.id)
             && ctx.memory(|memory| memory.has_focus(terminal::id(tab.id)))
         {
             return;
@@ -1673,8 +1716,9 @@ impl Windows {
                 _ => None,
             })
         });
-        if let Some(tab) = tab.filter(|tab| tab.session.fields.protocol == Protocol::Rdp)
-            && let Some(signal) = self.screens.panes.desktop(tab.id).copied_here(connection, clip)
+        if let Some(tab) = tab.filter(|tab| {
+            tab.session.fields.protocol == Protocol::Rdp && ctx.input(|input| input.focused)
+        }) && let Some(signal) = self.screens.panes.desktop(tab.id).copied_here(connection, clip)
         {
             self.core.send(connection, Input::Desktop(signal));
         }
@@ -1704,7 +1748,7 @@ impl Windows {
                 if ctx.viewport_id() != ViewportId::ROOT {
                     raise(ctx, ViewportId::ROOT);
                 }
-                screens.palette = Some(Palette::default());
+                screens.palettes.insert(Window::Main, Palette::default());
             }
             Action::New(fields) => {
                 core.show(Page::Sessions);
@@ -1753,11 +1797,11 @@ impl Windows {
             Action::Focus(tab) => core.workspace.focus(tab),
             Action::Detach(tab, at) => self.detach(ctx, tab, at),
             Action::BringBack(window) => self.bring_back(ctx, window),
-            Action::StepTab { forward } => core.step_tab(forward),
+            Action::StepTab { window, forward } => core.step_tab(window, forward),
             Action::CloseTab(tab) => self.close(ctx, tab),
             Action::Retry(tab) => core.retry(tab),
             Action::AskTabName(tab) => {
-                screens.tab_name = core.workspace.tab(tab).map(TabName::new);
+                screens.tab_name = core.workspace.grid(tab).map(TabName::new);
             }
             Action::RenameTab(tab, name) => core.workspace.rename(tab, name),
             Action::Duplicate(tab) => {
@@ -1766,8 +1810,55 @@ impl Windows {
                 }
             }
             Action::Split(tab) => {
-                if let Some((right, _)) = core.workspace.split(tab) {
-                    core.start(right);
+                core.workspace.focus(tab);
+                if let Some(grid) = core.workspace.grid(tab) {
+                    screens.palettes.insert(grid.window, Palette::split(tab));
+                }
+            }
+            Action::Repeat(tab) => {
+                if let Some((added, _)) = core.workspace.split(tab) {
+                    core.start(added);
+                }
+            }
+            Action::Add(tab, id) => {
+                let Shelf::Open(library) = &core.shelf else { return };
+                let session = match id {
+                    Some(id) => library.session(&id).cloned(),
+                    None => Some(Session::local_terminal()),
+                };
+                if let Some(session) = session {
+                    let from_main = core.workspace.focused().is_some();
+                    if let Some(added) = core.gather(Some(tab), session)
+                        && ctx.viewport_id() != ViewportId::ROOT
+                        && let Some(pane) = core.workspace.tab(added)
+                    {
+                        screens.panes.moved_pane(pane);
+                        if from_main && core.workspace.focused().is_none() {
+                            core.show(Page::Sessions);
+                        }
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
+                }
+            }
+            Action::OpenGrid(name) => core.open_grid(name),
+            Action::Join(from, to, position) => {
+                core.workspace.join(from, to, position);
+            }
+            Action::Separate(tab) => {
+                if ctx.viewport_id() != ViewportId::ROOT
+                    && let Some(pane) = core.workspace.tab(tab)
+                {
+                    screens.panes.moved_pane(pane);
+                    raise(ctx, ViewportId::ROOT);
+                }
+                core.workspace.separate(tab);
+            }
+            Action::CloseGrid(tab) => {
+                if let Some(grid) = core.workspace.grid(tab) {
+                    let ids: Vec<_> = grid.panes().iter().map(|pane| pane.id).collect();
+                    for id in ids {
+                        self.close(ctx, id);
+                    }
                 }
             }
             Action::Zoom(tab, zoom) => {

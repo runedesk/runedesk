@@ -116,18 +116,19 @@ pub fn measure(ui: &Ui, scene: &mut Scene, target: Target, area: Rect) {
 /// is open.
 pub fn send_keys_button(ui: &mut Ui, scene: &mut Scene, tab: &Tab) -> bool {
     let button = widgets::icon_button(ui, Icon::Keyboard, "Send keys", None);
-    let menu = Menu::new().show(&button, |menu| {
-        for (name, scancodes, command) in COMBINATIONS {
-            let mut item = MenuItem::new(name);
-            if let Some(shortcut) = command.and_then(keys::desktop_shortcut) {
-                item = item.shortcut(shortcut);
-            }
-            if menu.add(item).clicked() {
-                send(scene, tab, Signal::Do(chord(scancodes)));
-            }
+    Menu::new().show(&button, |menu| send_keys(menu, scene, tab)).is_some()
+}
+
+pub fn send_keys(menu: &mut fastframe_ui::MenuUi<'_>, scene: &mut Scene, tab: &Tab) {
+    for (name, scancodes, command) in COMBINATIONS {
+        let mut item = MenuItem::new(name);
+        if let Some(shortcut) = command.and_then(keys::desktop_shortcut) {
+            item = item.shortcut(shortcut);
         }
-    });
-    menu.is_some()
+        if menu.add(item).clicked() && scene.front().is_some_and(|front| front.id == tab.id) {
+            send(scene, tab, Signal::Do(chord(scancodes)));
+        }
+    }
 }
 
 impl View {
@@ -254,6 +255,9 @@ impl View {
     /// connection. Also if there is none any more, because password
     /// managers take passwords away again.
     pub fn copied_here(&mut self, connection: ConnectionId, clip: Option<Clip>) -> Option<Signal> {
+        if !self.had_keyboard {
+            return None;
+        }
         let last = self.copied.take().filter(|(owner, _)| *owner == connection);
         let is_new = last.map(|(_, clip)| clip) != clip;
         self.copied = clip.clone().map(|clip| (connection, clip));
@@ -287,7 +291,7 @@ impl View {
                 escape: true,
             };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, all));
-            scene.on_desktop = true;
+            scene.on_desktop = Some(tab.id);
             if !std::mem::replace(&mut self.had_keyboard, true) {
                 self.arrive(scene, tab);
             }

@@ -19,6 +19,13 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - **Command to run after connecting** comes next. If the folder is missing, the shell says so and the command still runs where the shell is.
 - An SFTP session has no shell, so it has no such field. **Start in folder** does not work on a Windows server whose shell is `cmd`. Use **Command to run after connecting** there.
 - **The right mouse button on a tab** offers Rename, Duplicate, Detach and Close. A phone has no Detach. A double click renames too. The name is of that one tab, is not saved, and goes when the tab closes. A copy opens right behind its tab, with a connection of its own and a number in its name. The search has Duplicate too.
+- **Split** opens a search for a session to put after this pane. Enter opens the same session again. Below it are a local terminal and the saved sessions. A tab has room for up to 16 panes, in any mix of SSH, SFTP, remote desktops and local terminals.
+- A session alone in a tab of the main window moves with its connection if it still leads to the same place, including the jump hosts. A failed or ended one tries again. A connection in another grid or window stays there. It does not hide a tab that is free to move. A session already in this grid always gets another connection here.
+- **Open in a grid** on a folder with 2 to 16 sessions opens them in their order. Each time makes a new tab named after the folder. A session that cannot connect says why in its own pane. The first pane gets the keyboard.
+- The grid takes as many columns as the smallest square that would hold all the panes. It uses as few rows as it needs and shares the panes evenly between them. Fuller rows come first. Seven gives three, two and two. Each row fills the width. A window taller than it is wide swaps rows and columns. Opening the drawer never turns the grid.
+- Each pane has its own title, with a number for another connection to the same session. A tab shows the first title and the number of panes. Rename names the whole grid. The last pane keeps that name. A tab that joins another keeps its own name above its session. When two grids join, the first pane of the incoming grid carries its name unless it already has one of its own.
+- The line above the session shows which pane has the keyboard. Ctrl+Tab and Ctrl+Shift+Tab go through the panes in order on the way to the next tab. A click goes to the pane it brings forward. The wheel scrolls the terminal under the pointer without moving the keyboard. All visible panes keep drawing. The dot for new output and the state that most needs attention are for the whole tab.
+- **Move to its own tab** puts a pane right behind the grid. **Add to the tab in front** puts another tab at the end of the grid. Both keep the connections. **Close**, the cross and the middle button close the last pane used. The one in front before it takes the keyboard. **Close all** closes each pane. The last one closes the tab.
 - **Show your sessions in a sidebar**, under Appearance in the settings, puts them on the left of an open session, as in RuneDesk 0.1. It is off to begin with, also after an import, because the tabs and Ctrl+K lead to every session without taking any room.
 - One click in the sidebar goes to a session or opens it. If the session has failed or ended, it connects again, as from the list. If it has several tabs that are equally alive, the one in front stays there. The folders are those of the list, so one that is closed here is closed there too. The dot shows the state of an open session.
 - The search in the sidebar finds sessions and no commands. Enter opens the one that stands out and brings the whole list back. Escape empties the search and then returns the keyboard to the session. Until then the session hears of no key, and a question from its server does not take the keyboard away.
@@ -42,20 +49,21 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 
 ## Sessions in their own windows
 
-- **Drag a tab out of the strip and let go**, choose **Detach** in its menu, or search for **Detach this tab** with Ctrl+K. This works on Windows, Linux and macOS. Several windows can stay open, also while the main one is minimized.
-- While you drag, the name follows the pointer. Outside the strip it says what letting go will do. Escape cancels the drag.
+- **Drag a tab outside the window and let go**, choose **Detach** in its menu, or search for **Detach this tab** with Ctrl+K. This works on Windows, Linux and macOS. Several windows can stay open, also while the main one is minimized.
+- While you drag, the name follows the pointer. Over a pane in another tab it shows where all the panes will go, before or after that one. The last pane used in the tab being dragged gets the keyboard. If the panes do not fit, nothing moves. Escape cancels the drag.
+- Elsewhere outside the strip, letting go opens a window. That includes the sidebar, the drawer, statistics, Sessions, Settings and the tab being dragged itself.
 - The new window opens where you let go, even on another screen. On Wayland the system chooses the place. It also chooses when you use the menu or the search.
-- The whole tab moves, with both halves of a split, its files and its connections. It leaves the strip. The next tab comes forward, or the previous one if there is no next one. Moving a tab that was in the background leaves the one in front alone.
-- **Back to main window** puts it back in its old place and brings it forward. Closing its window does the same. To end the session, choose **Close** in the session menu. Closing one half leaves the other in that window.
-- There is no strip in a separate window. Ctrl+Tab goes between the halves of a split. Ctrl+K and **Edit session** lead to the main window. A remote desktop that has the keyboard still gets its keys.
+- The whole tab moves, with all its panes, files and connections. It leaves the strip. The next tab comes forward, or the previous one if there is no next one. Moving a tab that was in the background leaves the one in front alone.
+- **Back to main window** puts it back in its old place and brings it forward. Closing its window does the same. To end the session, choose **Close** in the session menu. Closing a pane leaves the others there.
+- There is no strip in a separate window. Ctrl+Tab goes around its panes. **Split** opens its search in that window. **Move to its own tab** brings that pane to the main window and brings the window forward. Ctrl+K and **Edit session** lead to the main window. A remote desktop that has the keyboard still gets its keys.
 - Opening a session that already has its own window brings that window forward. On Wayland the system may only mark it.
 - Questions about a session stay with it. Even when the main window closes, a question about an open text appears where that text is.
-- RuneDesk remembers no windows the next time it starts.
+- RuneDesk remembers no grids or windows the next time it starts.
 
 ## Files
 
-- An SSH tab opens the files only when someone asks for them, on the connection it already has. If the server refuses them, the terminal goes on.
-- An SFTP tab asks for the files and nothing else: no terminal, no shell, no startup command.
+- An SSH pane opens the files only when someone asks for them, on the connection it already has. If the server refuses them, the terminal goes on.
+- An SFTP pane asks only for files. It opens no shell and runs no startup command.
 - A session with SFTP turned off has no Files button.
 - Folders come first, then names without regard to case.
 - Names do not have to be UTF-8. Whatever cannot be shown, or would hide something, is spelled out, such as `\xe9` or `\u{202e}`. Everything works on the real bytes.
@@ -69,7 +77,7 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - A Markdown file only opens as text if drawing it could take the whole stack or all memory and end RuneDesk, or keep it busy for long. That is so with very many lists, quotes or marks inside each other, with a huge table or paragraph, and with more than 10,000 lines. What is in code counts too, so that nothing can hide there.
 - A text that is longer than RuneDesk shows, or that is not in UTF-8, can only be read. Saving it would lose something.
 - RuneDesk only saves if the file still has in it what it had when it was opened. Otherwise it asks. Something else can still write to the file in the moment between that look and the saving, because SFTP cannot lock files.
-- Closing a text with changes asks first. Closing the window of RuneDesk does too, and so does a restart for a new version. If the connection is lost, the text waits until the session is connected again. If the session leads to another server by then, saving asks first. RuneDesk does not keep the text if the tab or RuneDesk is closed before that.
+- Closing a text with changes asks first. Closing the window of RuneDesk does too, and so does a restart for a new version. If the connection is lost, the text waits until the session is connected again. If the session leads to another server by then, saving asks first. The text goes along when its pane moves. Closing a pane discards its unsaved changes. **Close all** does the same for every pane.
 - Deleting removes a file or an empty folder, never the content of a folder.
 - A download goes into a temporary file next to the chosen one and takes its place when it is complete. If it replaces a file, only those who could use that file can use the new one. An upload of a new file works the same way, under a name that ends in `.part`.
 - An upload never replaces a file unasked. The question waits in the row of that upload and never takes the keyboard, because the server decides when it comes.
@@ -89,8 +97,8 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 
 ## Forwarding and statistics
 
-- The files and the forwards share one drawer beside the terminal. It shows one of them at a time. In a split it belongs to the half in front, and its title says which half that is.
-- A forward is saved with its session and does nothing until someone starts it. It runs on that one connection. The same session in another tab or half knows nothing of it.
+- The files and the forwards share one drawer beside the terminal. It shows one of them at a time. In a grid it names the pane in front. The drawer stays open at the same width as long as any pane offers that tool. If the session in front has no such tool, the drawer says so and leaves the keyboard alone. Its button and key still close it.
+- A forward is saved with its session and does nothing until someone starts it. It runs on that one connection. The same session in another pane knows nothing of it.
 - Imported forwards are kept, and do not start either. RuneDesk 0.1 stored them but never read them.
 - After a reconnect nothing starts by itself, because a forward opens a port. RuneDesk says how many stopped.
 - When the shell ends, the connection ends, and its forwards and statistics with it. So exiting the shell also closes the forwards. RuneDesk does not wait for them.
@@ -102,7 +110,7 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - Programs that send a lot through a forward wait for the line to the server, so keys typed in the terminal do not have to.
 - A forward that runs cannot be changed or deleted there. If that happens in another tab, the running one goes on as it was started. The list says so if it was changed. A deleted one stays in the list until it stops.
 - Agent forwarding and X11 forwarding are not there. RuneDesk refuses every channel that a server opens without being asked. The old switches are kept in the library and do nothing.
-- Statistics are in a bar below the terminal, as in RuneDesk 0.1: rings for CPU, memory and disk, then the network, the uptime and the system. In a split they are about the half in front. A click on the bar shows charts above it, in every tab. Nothing opens because the pointer passes by, because that changes the size of the terminal.
+- Statistics are in a bar below the terminal, as in RuneDesk 0.1: rings for CPU, memory and disk, then the network, the uptime and the system. In a grid they name the session in front. All visible SSH sessions are asked, so the numbers are ready when someone moves to them. As long as one pane has statistics, the bar and any open charts keep their room. If the session in front has none, the bar says so. Moving the keyboard must never resize a terminal or a desktop. A click on the bar shows charts above it, in every tab. Nothing opens because the pointer passes by, because that changes the size of the terminal.
 - They are collected once a second, on a channel of their own and only while the terminal is on the screen. Pauses are gaps in the charts. The last 300 samples are kept until the connection ends.
 - **Show how busy a server is**, in the settings of the terminal, turns the bar off. Then RuneDesk opens no other channel by itself. That helps with devices that allow only one.
 - They need Linux on the server, with `sh` and `/proc`. The disk also needs `df`. What is missing is a dash. If nothing comes, the bar says why and offers another try. A server that sends more than one answer to a question has to wait with the rest.
@@ -151,12 +159,12 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - A password is asked for before the connection starts, and again if the server refuses it. A new one is saved only after the server has let someone in with it. It is not saved when someone had to type on the desktop before that, because the password may have been wrong.
 - `CORP\ana` is the account `ana` of `CORP`, unless the session has a domain of its own.
 - The server has 25 seconds to show something. Time that people take to answer does not count. The desktop appears with its first picture, not before.
-- A desktop fills its tab in real pixels and follows it a quarter of a second after the last change. Widths are even, and sides stay between 200 and 8192 pixels. A session can have a fixed size instead, which is made smaller to fit and never larger.
+- A desktop fills its pane in real pixels and follows it a quarter of a second after the last change. Widths are even, and sides stay between 200 and 8192 pixels. A session can have a fixed size instead, which is made smaller to fit and never larger.
 - Some servers cannot change the size of a desktop. The first change then connects again, which takes about ten seconds. After that, RuneDesk stops asking such a server, draws the desktop smaller if necessary and turns off the buttons that make everything larger.
 - Everything on the desktop is as large as in the window of RuneDesk: 150% there is 150% here. RuneDesk 0.1 guessed that from the height of the pane. The buttons in the toolbar go from 100% to 500% and count until the tab closes.
 - While a desktop has the keyboard, it gets every key, also Ctrl+W, Ctrl+K, Ctrl+Tab and F11. These stay here: Ctrl+Alt+Home goes to the buttons above the desktop, Ctrl+Alt+Enter switches full screen, and Ctrl+Alt+End sends Ctrl+Alt+Del.
 - In full screen the tabs and the toolbar stay visible, so there is always a button to leave it.
-- When the keyboard goes somewhere else, such as a menu, another tab or another window, RuneDesk releases every key over there. The session goes on.
+- Only the desktop in front gets keys, mouse events and what is copied here. Dragging a tab over it sends nothing. When the keyboard goes to a menu, another pane or another window, RuneDesk releases every key and mouse button over there. The session goes on.
 - Keys are sent as places on the keyboard, and the server is told which layout is in use here. On Linux RuneDesk cannot tell, and the server uses its own.
 - On Windows, a desktop with the keyboard also gets the keys on which Windows acts itself: the Windows key, Ctrl+Esc, Ctrl+Shift+Esc, Alt+F4 and Alt+Space. In full screen it gets Alt+Tab and Alt+Esc too. In a window, those two lead to another window here. RuneDesk 0.1 took the Windows key even while something else had the keyboard.
 - That needs a hook, for which every key on this computer waits. It is only there while a desktop has the keyboard, and it has a thread of its own, so a busy window never holds up a key. Windows keeps Ctrl+Alt+Del and Windows+L for itself in any case.
@@ -169,7 +177,7 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - When someone leaves a desktop with Alt or the Windows key down, as with Alt+Tab, RuneDesk presses Ctrl over there before it lets go. Otherwise a menu would open there each time.
 - A Ctrl, Alt or Shift that was already down when the desktop got the keyboard does not count over there.
 - Caps Lock and Num Lock are brought in line whenever a desktop gets the keyboard. On Linux this does not happen.
-- Text and pictures that are copied on one side can be pasted on the other, unless the session says otherwise. The server hears of what is copied here when its desktop gets the keyboard, and only then. That includes a password that somebody copied from the vault. If the clipboard here is empty by then, or holds something else, the server hears that too and nobody can paste the old thing any more. What is copied over there goes to the clipboard here only while somebody uses the desktop, or has just left it.
+- Text and pictures that are copied on one side can be pasted on the other, unless the session says otherwise. The server hears of what is copied here when its desktop gets the keyboard, and only then. That includes a password that somebody copied from the vault. If the clipboard here is empty by then, or holds something else, the server hears that too and nobody can paste the old thing any more. What is copied over there can take a moment to arrive. For two seconds after somebody leaves a desktop, its window still accepts a copy. That gives them time to move to the terminal beside it or to another tab and paste there. A later copy stays over there.
 - What is both text and a picture, such as cells of a table, goes across as text. Transparent parts of a picture become white over there.
 - Formatted text arrives without its formatting. Files do not go across. For those there is the shared folder.
 - A text or a picture of more than 128 MB ends the session. A few bytes that claim to be a larger picture are ignored. The session also ends with a message of more than 16 MB about sound or 512 MB about the shared folder, so that a server cannot fill the memory. The second one is that large because Windows sends whatever a program saves with one call as one message. One way is still open: IronRDP has no limit for the channel that changes the size of the desktop. A server that somebody trusts could make RuneDesk keep up to 4 GB there.
@@ -322,7 +330,7 @@ The same program runs on Android 11 or newer and on iPhones and iPads with iOS 1
 - **A real keyboard** works on Android with Ctrl, Alt, Ctrl+C and Ctrl+V. Its keys do not pass through the app of the keyboard on the screen, which keeps some of them and would change their order. So it types what its layout has, and words in Japanese or Korean need the keyboard on the screen.
 - In a terminal, dragging scrolls. A long touch selects a word, dragging on selects more, and lifting the finger copies it, whatever the settings say. A program that uses the mouse gets the taps.
 - **On a remote desktop** a tap is a click, a long touch is one with the right button, and dragging drags. Two fingers turn the wheel. The keyboard of the phone opens with its button, because it would cover half of the picture. It types characters and not keys, so the layout on the server does not matter. The desktop keeps its size while the keyboard is there.
-- **On a narrow screen** there is one thing at a time: no splits, and the files take the place of the terminal. A tablet has room for both.
+- **On a narrow screen** the files take the place of the terminal. An open grid stays together, but no new panes can join it. A tablet has room for both.
 - The Back button and gesture of Android close what is in front, then lead to the list, and then out of the app. Open sessions go on.
 - **The system can stop RuneDesk while another app is in front.** iOS pauses it after a few seconds, and Android can end it when it needs the memory. Connections do not last long then. RuneDesk does not ask for the right to run in the background. Android 11 also starts it again when someone switches between gestures and buttons.
 - Saved secrets are in the keychain of iOS, or encrypted with a key that never leaves the Keystore of an Android device. So Android makes no backup of RuneDesk: the library would come back without its secrets.
@@ -343,6 +351,7 @@ The tests use the real interface without a window, real servers on the same comp
 - **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
 - **On a Mac:** everything beyond opening the window.
 - **On a phone:** a real device, its keyboard in other languages, and the prompts for a fingerprint or a face.
+- Sixteen busy sessions on real servers at once, especially several remote desktops sharing a graphics card. The tests draw invented output in a window without a window manager.
 - A screen reader, and hours of use without a break.
 
 Reports about any of these are very welcome, also when it simply works.

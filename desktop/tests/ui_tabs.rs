@@ -55,7 +55,7 @@ fn drag_to(desktop: &mut Desktop, name: &str, to: Pos2) {
 fn a_tab_comes_back_when_its_window_closes() {
     let mut desktop = Desktop::new(Options::default());
     let build = desktop.open("build");
-    desktop.click("Split");
+    desktop.split();
     let right = desktop.connects().pop().unwrap();
     desktop.report(&right, Progress::Opened);
     place_main_window(&mut desktop);
@@ -173,7 +173,7 @@ fn a_drag_outside_the_strip_and_the_search_open_two_windows() {
     desktop.click("Sessions");
     let nas = desktop.open("nas");
     let from = tab(&desktop, "build").rect().center();
-    let to = from + vec2(0.0, 110.0);
+    let to = from + vec2(0.0, -110.0);
     drag_to(&mut desktop, "build", to);
     desktop.window.drop_at(to);
     desktop.window.run_ok();
@@ -349,4 +349,215 @@ fn pictures() {
         }),
     ];
     draw(scenes);
+}
+
+fn add(desktop: &mut Desktop, name: &str) {
+    desktop.click("Split");
+    assert!(desktop.shows("Same session again"), "choosing {name}");
+    assert!(!desktop.shows("New session"));
+    desktop.type_text(name);
+    desktop.press(Key::Enter);
+}
+
+#[test]
+fn the_picker_moves_a_lone_tab_and_can_mix_every_protocol() {
+    let mut desktop = Desktop::new(Options::default());
+    let files = desktop.open("nas");
+    let shell = desktop.open("build");
+    add(&mut desktop, "nas");
+    assert_eq!(desktop.connects().len(), 2);
+    assert_eq!(tabs(&desktop), ["build"]);
+    add(&mut desktop, "lab");
+    add(&mut desktop, "Local terminal");
+    let connections = desktop.connects();
+    let protocols =
+        connections.iter().map(|c| c.target.session.fields.protocol).collect::<Vec<_>>();
+    assert_eq!(protocols, [Protocol::Sftp, Protocol::Ssh, Protocol::Rdp, Protocol::Local]);
+    assert_eq!(connections[0].connection, files.connection);
+    assert!(desktop.ended().is_empty());
+    desktop.report(&connections[3], Progress::Opened);
+    desktop.type_text("local");
+    assert_eq!(desktop.typed(&connections[3]), "local");
+    assert_eq!(desktop.typed(&shell), "");
+    assert!(desktop.paints("build ⏐ 4"));
+}
+
+#[test]
+fn a_tab_can_join_a_grid_leave_it_and_close_together() {
+    let mut desktop = Desktop::new(Options::default());
+    let first = desktop.open("build");
+    desktop.print(&first, "still here");
+    desktop.open("nas");
+    right_click_tab(&mut desktop, "build");
+    desktop.click("Add to the tab in front");
+    assert_eq!(tabs(&desktop), ["nas"]);
+    desktop.type_text("a");
+    assert_eq!(desktop.typed(&first), "a");
+    let menu = desktop
+        .window
+        .query_all_by_label("Session menu")
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .unwrap();
+    menu.click();
+    desktop.window.run_ok();
+    desktop.click("Move to its own tab");
+    assert_eq!(tabs(&desktop), ["nas", "build"]);
+    assert_eq!(desktop.terminals("build"), ["still here"]);
+    right_click_tab(&mut desktop, "nas");
+    desktop.click("Add to the tab in front");
+    right_click_tab(&mut desktop, "build");
+    desktop.click("Close all 2");
+    assert!(tabs(&desktop).is_empty());
+    assert_eq!(desktop.ended().len(), 2);
+}
+
+#[test]
+fn dropping_over_either_side_inserts_the_tab_there() {
+    for (x, side, title) in [(120.0, "before", "build"), (900.0, "after", "nas")] {
+        let mut desktop = Desktop::new(Options::default());
+        let shell = desktop.open("build");
+        desktop.open("nas");
+        let to = pos2(x, 220.0);
+        drag_to(&mut desktop, "build", to);
+        assert!(desktop.paints(&format!("Release to add {side}")));
+        desktop.window.drop_at(to);
+        desktop.window.run_ok();
+        assert_eq!(tabs(&desktop), [title]);
+        desktop.type_text("x");
+        assert_eq!(desktop.typed(&shell), "x");
+        assert_eq!(desktop.connects().len(), 2);
+    }
+}
+
+#[test]
+fn the_picker_and_the_keyboard_stay_in_the_detached_window() {
+    let mut desktop = Desktop::new(Options { size: vec2(960.0, 640.0), ..Options::default() });
+    let first = desktop.open("build");
+    let split = desktop.place("Split").center();
+    let menu = desktop.place("Session menu").center();
+    let mut child = desktop.detach("build");
+    child.step();
+    child.step();
+    child.click_at(split);
+    child.step();
+    child.step();
+    assert!(child.paints("Open beside build"));
+    child.press(egui::Modifiers::NONE, Key::Enter);
+    child.step();
+    child.step();
+    let second = desktop.connects().pop().unwrap();
+    assert_ne!(second.connection, first.connection);
+    desktop.report(&second, Progress::Opened);
+    child.step();
+    child.send(egui::Event::Text("here".into()));
+    assert_eq!(desktop.typed(&second), "here");
+    child.press(CTRL, Key::Tab);
+    child.step();
+    child.send(egui::Event::Text("next".into()));
+    assert_eq!(desktop.typed(&first), "next");
+    child.press(CTRL.plus(egui::Modifiers::SHIFT), Key::Tab);
+    child.step();
+    child.click_at(menu);
+    child.step();
+    child.click("Move to its own tab");
+    child.step();
+    desktop.window.input_mut().focused = true;
+    desktop.window.run_ok();
+    assert_eq!(tabs(&desktop), ["build (2)"]);
+    desktop.type_text("main");
+    assert_eq!(desktop.typed(&second), "main");
+    assert!(child.paints("Back to main window"));
+    child.click_at(split);
+    child.step();
+    child.step();
+    assert!(child.paints("Same session again"));
+    child.close();
+    desktop.window.run_ok();
+    assert!(!desktop.paints("Same session again"));
+    assert_eq!(tabs(&desktop), ["build", "build (2)"]);
+}
+
+#[test]
+fn a_drop_outside_the_panes_still_detaches() {
+    for (where_to, at) in [
+        ("Sessions", pos2(460.0, 250.0)),
+        ("Settings", pos2(420.0, 180.0)),
+        ("sidebar", pos2(100.0, 200.0)),
+        ("statistics", pos2(580.0, 625.0)),
+        ("drawer", pos2(960.0, 200.0)),
+        ("own tab", pos2(720.0, 230.0)),
+    ] {
+        let prepare = Box::new(|store: &mut runedesk::store::Store| {
+            let mut settings = store.load().unwrap().settings;
+            settings.show_sidebar = true;
+            store.save_settings(&settings).unwrap();
+        });
+        let mut desktop = Desktop::new(Options { prepare, ..Options::default() });
+        desktop.open("nas");
+        desktop.open("build");
+        match where_to {
+            "Settings" | "Sessions" => desktop.click(where_to),
+            "drawer" => desktop.click("Forwarding"),
+            _ => {}
+        }
+        let moving = if where_to == "own tab" { "build" } else { "nas" };
+        drag_to(&mut desktop, moving, at);
+        assert!(desktop.paints("Release to open a window"), "{where_to}");
+        desktop.window.drop_at(at);
+        desktop.window.run_ok();
+        assert_eq!(desktop.window.output().viewport_output.len(), 2, "{where_to}");
+    }
+}
+
+#[test]
+fn choosing_a_session_in_another_grid_or_window_opens_a_new_connection() {
+    for separate in [false, true] {
+        let mut desktop = Desktop::new(Options::default());
+        let build = desktop.open("build");
+        if separate {
+            desktop.detach("build");
+            desktop.window.input_mut().focused = true;
+            desktop.window.run_ok();
+        } else {
+            desktop.split();
+        }
+        desktop.open("nas");
+        let before = desktop.connects().len();
+        add(&mut desktop, "build");
+        let connections = desktop.connects();
+        assert_eq!(connections.len(), before + 1);
+        assert_ne!(connections[before].connection, build.connection);
+        assert_eq!(connections[before].target.session.id, build.target.session.id);
+        assert_eq!(desktop.ended(), []);
+    }
+}
+
+#[test]
+fn a_tall_window_stacks_the_panes_and_a_narrow_one_keeps_them() {
+    let mut desktop = Desktop::new(Options { size: vec2(850.0, 960.0), ..Options::default() });
+    let first = desktop.open("build");
+    desktop.split();
+    let second = desktop.connects().pop().unwrap();
+    desktop.report(&second, Progress::Opened);
+    let terminals = |desktop: &Desktop| {
+        desktop.window.query_all_by_role(Role::Terminal).map(|node| node.rect()).collect::<Vec<_>>()
+    };
+    let stacked = terminals(&desktop);
+    assert_eq!(stacked[0].left(), stacked[1].left());
+    desktop.window.set_size(vec2(960.0, 800.0));
+    desktop.window.run_ok();
+    desktop.click("Files");
+    let side_by_side = terminals(&desktop);
+    assert_eq!(side_by_side[0].top(), side_by_side[1].top());
+    assert!(side_by_side[0].left() != side_by_side[1].left());
+    desktop.click("Close the drawer");
+    desktop.window.set_size(vec2(480.0, 320.0));
+    desktop.window.run_ok();
+    assert_eq!(terminals(&desktop).len(), 2);
+    assert!(!desktop.shows("Split"));
+    desktop.press_with(CTRL, Key::K);
+    desktop.type_text("split");
+    assert!(!desktop.shows("Split this session"));
+    desktop.press(Key::Escape);
+    assert_ne!(first.connection, second.connection);
 }

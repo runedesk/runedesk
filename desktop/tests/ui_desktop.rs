@@ -49,6 +49,17 @@ fn open(desktop: &mut Desktop) -> Connect {
     connect
 }
 
+/// Adds a session after the first pane.
+fn beside(desktop: &mut Desktop, name: &str) -> Connect {
+    desktop.click("Split");
+    desktop.type_text(name);
+    desktop.press(Key::Enter);
+    let connect = desktop.connects().pop().unwrap();
+    assert_eq!(connect.target.session.fields.name, name);
+    desktop.report(&connect, Progress::Opened);
+    connect
+}
+
 fn wanted(connect: &Connect) -> Layout {
     connect.screen.lock().wanted().expect("the pane was measured")
 }
@@ -862,7 +873,8 @@ fn there_is_no_black_window_before_and_after_a_session() {
 fn a_desktop_has_only_what_works_on_it() {
     let mut desktop = Desktop::new(Options::default());
     open(&mut desktop);
-    for name in ["Files", "Forwarding", "Show charts", "Split", "Search the output"] {
+    assert!(desktop.shows("Split"));
+    for name in ["Files", "Forwarding", "Show charts", "Search the output"] {
         assert!(!desktop.shows(name), "{name}");
     }
     assert!(!desktop.is_enabled("Smaller text"), "servers draw nothing smaller than normal");
@@ -1090,4 +1102,200 @@ fn show_office(desktop: &mut Desktop, connect: &Connect, width: u16, height: u16
     let size = ScreenSize { width, height };
     connect.screen.lock().draw(size, region, &pixels.collect::<Vec<_>>()).unwrap();
     desktop.report(connect, Progress::Drawn);
+}
+
+#[test]
+fn changing_panes_never_resizes_the_grid() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = desktop.open("build");
+    let lab = beside(&mut desktop, "lab");
+    let files = beside(&mut desktop, "nas");
+    let local = beside(&mut desktop, "Local terminal");
+    desktop.click("Files");
+    desktop.click("Show charts");
+    let layout = wanted(&lab);
+    show(&mut desktop, &lab, layout.size.width, layout.size.height);
+    let shell_size = shell.terminal.lock().size();
+    let local_size = local.terminal.lock().size();
+    let areas = |desktop: &Desktop| {
+        ["Terminal, build", "Terminal, Local terminal", "Remote desktop, lab"]
+            .map(|label| desktop.place(label))
+    };
+    let initial = areas(&desktop);
+    let sessions = [&shell, &local, &files, &lab];
+    for connect in sessions {
+        desktop.inputs(connect);
+    }
+    let check = |desktop: &Desktop, name: &str| {
+        assert!(desktop.paints(&format!("Files · {name}")), "{name}");
+        assert!(desktop.shows("Hide charts"));
+        assert_eq!(desktop.shows("No statistics for this session."), name != "build");
+        assert_eq!(desktop.shows("This session has no files."), name != "build");
+        assert_eq!(areas(desktop), initial);
+        assert_eq!(shell.terminal.lock().size(), shell_size);
+        assert_eq!(local.terminal.lock().size(), local_size);
+        assert_eq!(wanted(&lab), layout);
+        for connect in sessions {
+            let resized =
+                desktop.inputs(connect).iter().any(|input| matches!(input, Input::Resized));
+            assert!(
+                !resized,
+                "{} resized on the way to {name}",
+                connect.target.session.fields.name
+            );
+        }
+    };
+
+    let [ssh, here, remote] = initial.map(|rect| rect.center());
+    for (at, name) in
+        [(here, "Local terminal"), (pos2(ssh.x, remote.y), "nas"), (remote, "lab"), (ssh, "build")]
+    {
+        desktop.click_at(at, 1);
+        desktop.window.run_ok();
+        check(&desktop, name);
+    }
+    for name in ["Local terminal", "nas", "lab"] {
+        desktop.press_with(CTRL, Key::Tab);
+        check(&desktop, name);
+    }
+    desktop.click_at(here, 1);
+    desktop.window.run_ok();
+    desktop.type_text("here");
+    assert_eq!(desktop.typed(&local), "here");
+    desktop.press_with(CTRL.plus(Modifiers::SHIFT), Key::B);
+    assert!(!desktop.shows("Close the drawer"));
+    desktop.press_with(CTRL.plus(Modifiers::SHIFT), Key::B);
+    assert!(desktop.paints("Files · Local terminal"));
+    desktop.click("Forwarding");
+    desktop.press_with(CTRL, Key::Tab);
+    assert!(desktop.shows("This session has no forwarding."));
+    desktop.click("Close the drawer");
+    assert!(!desktop.shows("Close the drawer"));
+    desktop.type_text("again");
+    assert_eq!(desktop.typed(&local), "again");
+}
+
+#[test]
+fn a_copy_can_follow_someone_to_a_terminal_in_this_tab_or_another() {
+    for same_tab in [true, false] {
+        let mut desktop = Desktop::new(Options::default());
+        let shell = desktop.open("build");
+        let lab = if same_tab {
+            let lab = beside(&mut desktop, "lab");
+            show(&mut desktop, &lab, 400, 300);
+            desktop.click("Terminal, build");
+            lab
+        } else {
+            let lab = open(&mut desktop);
+            desktop.click("build, Open");
+            lab
+        };
+        desktop.type_text("here");
+        assert_eq!(desktop.typed(&shell), "here");
+        assert_eq!(copy_there(&mut desktop, &lab, "one").as_deref(), Some("one"));
+        desktop.skip(Duration::from_secs(3));
+        assert_eq!(copy_there(&mut desktop, &lab, "two"), None);
+    }
+}
+
+#[test]
+fn a_copy_on_its_way_to_a_separate_window_stays_in_that_window() {
+    let mut desktop = Desktop::new(Options::default());
+    let shell = desktop.open("build");
+    let lab = beside(&mut desktop, "lab");
+    show(&mut desktop, &lab, 400, 300);
+    let mut child = desktop.detach("build");
+    heard(&desktop, &lab);
+    child.step();
+    child.step();
+    assert!(heard(&desktop, &lab).contains(&"locks".to_owned()));
+    child.click_at(pos2(240.0, 300.0));
+    child.send(Event::Text("here".into()));
+    assert_eq!(desktop.typed(&shell), "here");
+    assert_eq!(heard(&desktop, &lab), ["release"]);
+    for (text, expected) in [("one", true), ("two", false)] {
+        arrives(&desktop, &lab, text_clip(text));
+        assert_eq!(desktop.copied(), None);
+        child.step();
+        let commands = &child.output.platform_output.commands;
+        assert_eq!(commands.contains(&egui::OutputCommand::CopyText(text.into())), expected);
+        desktop.skip(Duration::from_secs(3));
+    }
+}
+
+#[test]
+fn two_desktops_and_a_shell_share_only_the_room() {
+    let mut desktop = Desktop::new(Options::default());
+    let first = open(&mut desktop);
+    let wide = wanted(&first).size;
+    desktop.split();
+    let second = desktop.connects().pop().unwrap();
+    desktop.report(&second, Progress::Opened);
+    let size = wanted(&second).size;
+    assert!(size.width <= wide.width / 2);
+    show(&mut desktop, &second, size.width, size.height);
+    let shell = beside(&mut desktop, "build");
+    let size = wanted(&first).size;
+    assert!(size.height <= wide.height / 2);
+    show(&mut desktop, &first, size.width, size.height);
+    let size = wanted(&second).size;
+    show(&mut desktop, &second, size.width, size.height);
+    desktop.type_text("shell");
+    assert_eq!(desktop.typed(&shell), "shell");
+    desktop.skip(Duration::from_secs(3));
+    assert_eq!(copy_there(&mut desktop, &second, "old"), None);
+    heard(&desktop, &first);
+    heard(&desktop, &second);
+    // The picker was opened at the first desktop, so the shell comes second.
+    for (here, there, at) in
+        [(&first, &second, pos2(230.0, 160.0)), (&second, &first, pos2(510.0, 480.0))]
+    {
+        desktop.click_at(at, 1);
+        desktop.window.run_ok();
+        let got = heard(&desktop, here);
+        assert!(
+            got.contains(&"Left down".to_owned()) && got.contains(&"Left up".to_owned()),
+            "{got:?}"
+        );
+        let mut old = heard(&desktop, there);
+        old.retain(|signal| signal != "resized");
+        assert!(old.is_empty() || old == ["release"], "{old:?}");
+        assert!(tap(&mut desktop, &[KeyCode::KeyA]));
+        assert_eq!(heard(&desktop, here), ["1E down", "1E up"]);
+        assert_eq!(copy_there(&mut desktop, here, "mine").as_deref(), Some("mine"));
+        desktop.skip(Duration::from_secs(3));
+        assert_eq!(copy_there(&mut desktop, there, "ignored"), None);
+        assert!(copy_elsewhere(&mut desktop, "local"));
+        assert!(heard(&desktop, here).contains(&"copied local".to_owned()));
+        assert!(heard(&desktop, there).is_empty());
+        desktop.raw_keys.key(KeyCode::ControlLeft, true, false);
+        desktop.window.run_ok();
+        assert_eq!(heard(&desktop, here), ["1D down"]);
+    }
+    desktop.click_at(pos2(790.0, 170.0), 1);
+    desktop.window.run_ok();
+    assert!(heard(&desktop, &second).contains(&"release".to_owned()));
+    desktop.raw_keys.key(KeyCode::ControlLeft, false, false);
+    desktop.type_text("back");
+    assert_eq!(desktop.typed(&shell), "back");
+}
+
+#[test]
+fn dragging_another_tab_over_a_desktop_sends_no_mouse_input() {
+    let mut desktop = Desktop::new(Options::default());
+    desktop.open("build");
+    let connect = open(&mut desktop);
+    let from = desktop.place("build, Open").center();
+    let to = pos2(800.0, 360.0);
+    heard(&desktop, &connect);
+    desktop.window.drag_at(from);
+    desktop.window.run_ok();
+    desktop.window.hover_at(to);
+    desktop.window.run_ok();
+    assert!(desktop.paints("Release to add after"));
+    desktop.window.drop_at(to);
+    desktop.window.run_ok();
+    for event in heard(&desktop, &connect) {
+        assert!(matches!(event.as_str(), "release" | "resized"), "{event}");
+    }
 }

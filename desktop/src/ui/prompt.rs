@@ -265,7 +265,7 @@ impl Prompt {
         // A server may well ask for something that can stay empty.
         let optional = matches!(request.kind, SecretKind::Prompts { .. });
         let complete = optional || self.fields.iter().all(|(field, _)| !field.is_empty());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             send |= ui.add(Button::primary("Continue").disabled(!complete)).clicked();
             if ui.add(Button::new("Cancel")).clicked() {
                 answer = Some(SecretAnswer::Cancel);

@@ -11,7 +11,7 @@ use crate::model::{Session, SessionId, TrustedKey};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(u64);
 
-/// A detached window outlives either half of a split.
+/// A detached window lasts until its last pane closes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Window {
     #[default]
@@ -119,7 +119,6 @@ impl TabState {
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub id: TabId,
-    pub window: Window,
     /// The profile as it was when this tab connected. Later edits do not apply.
     pub session: Session,
     /// The jump hosts that led there, the first one first. They were like this then, too.
@@ -136,17 +135,32 @@ pub struct Tab {
     name: Option<String>,
     /// Larger for a tab that was in front more recently.
     front: u64,
-    /// Set on the right half of a split: the tab it sits beside.
-    beside: Option<TabId>,
 }
 
 impl Tab {
-    /// What the strip calls it.
+    /// A failed connection can always try again with the current profile.
+    fn is_place_for(&self, session: &Session, jump_hosts: &[&Session]) -> bool {
+        if self.session.id != session.id {
+            return false;
+        }
+        if self.state.can_retry() {
+            return true;
+        }
+        self.session.fields.signs_in_like(&session.fields)
+            && self.jump_hosts.len() == jump_hosts.len()
+            && self
+                .jump_hosts
+                .iter()
+                .zip(jump_hosts)
+                .all(|(then, now)| then.fields.signs_in_like(&now.fields))
+    }
+
+    /// What the pane calls itself.
     pub fn title(&self) -> Cow<'_, str> {
         self.name.as_deref().map_or_else(|| self.usual_title(), Cow::from)
     }
 
-    /// What the strip calls it unless someone gave it another name.
+    /// The session name and number without a temporary name.
     pub fn usual_title(&self) -> Cow<'_, str> {
         let name = self.session.fields.name.as_str();
         if self.number == 1 { name.into() } else { format!("{name} ({})", self.number).into() }
@@ -169,133 +183,173 @@ pub enum Opened {
     New(TabId, ConnectionId),
 }
 
+pub const MAX_PANES: usize = 16;
+
+/// One place in the strip, even while it has a window of its own.
+pub struct Grid {
+    pub window: Window,
+    panes: Vec<Tab>,
+    name: Option<String>,
+}
+
+impl Grid {
+    fn new(tab: Tab) -> Self {
+        Self { window: Window::Main, panes: vec![tab], name: None }
+    }
+
+    pub fn panes(&self) -> &[Tab] {
+        &self.panes
+    }
+
+    pub fn has_room_for(&self, count: usize) -> bool {
+        count <= MAX_PANES - self.panes.len()
+    }
+
+    pub fn first(&self) -> &Tab {
+        &self.panes[0]
+    }
+
+    pub fn front(&self) -> &Tab {
+        self.panes.iter().max_by_key(|tab| tab.front).unwrap()
+    }
+
+    pub fn title(&self) -> Cow<'_, str> {
+        self.name.as_deref().map_or_else(|| self.first().title(), Cow::from)
+    }
+
+    fn contains(&self, id: TabId) -> bool {
+        self.panes.iter().any(|tab| tab.id == id)
+    }
+
+    fn insert(&mut self, target: TabId, position: Position, panes: impl IntoIterator<Item = Tab>) {
+        let index = self.panes.iter().position(|tab| tab.id == target).unwrap();
+        let at = index + usize::from(matches!(position, Position::After));
+        if let [only] = self.panes.as_mut_slice() {
+            self.name.clone_from(&only.name);
+        }
+        self.panes.splice(at..at, panes);
+    }
+
+    fn take(&mut self, id: TabId) -> Tab {
+        let index = self.panes.iter().position(|tab| tab.id == id).unwrap();
+        let removed = self.panes.remove(index);
+        if let [last] = self.panes.as_mut_slice()
+            && let Some(name) = self.name.take()
+        {
+            last.name = Some(name);
+        }
+        removed
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Position {
+    Before,
+    After,
+}
+
 #[derive(Default)]
 pub struct Workspace {
-    tabs: Vec<Tab>,
+    grids: Vec<Grid>,
     hidden: HashSet<Window>,
-    /// The pane in front in the main window. `None` while the Sessions list is in front.
+    /// The pane in front in the main window. `None` while a page is in front.
     focused: Option<TabId>,
     next_id: u64,
 }
 
 impl Workspace {
-    pub fn tabs(&self) -> &[Tab] {
-        &self.tabs
+    pub fn tabs(&self) -> impl DoubleEndedIterator<Item = &Tab> {
+        self.grids.iter().flat_map(Grid::panes)
     }
 
-    /// How many sessions end together with RuneDesk.
+    pub fn in_window(&self, window: Window) -> impl Iterator<Item = &Tab> {
+        self.grids.iter().filter(move |grid| grid.window == window).flat_map(Grid::panes)
+    }
+
     pub fn live_count(&self) -> usize {
-        self.tabs.iter().filter(|tab| tab.state.is_live()).count()
+        self.tabs().filter(|tab| tab.state.is_live()).count()
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
-        self.tabs.iter().find(|tab| tab.id == id)
+        self.tabs().find(|tab| tab.id == id)
     }
 
     fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
-        self.tabs.iter_mut().find(|tab| tab.id == id)
+        self.grids.iter_mut().flat_map(|grid| &mut grid.panes).find(|tab| tab.id == id)
     }
 
     pub fn focused(&self) -> Option<&Tab> {
         self.tab(self.focused?)
     }
 
-    /// Tabs that get their own place in the strip, in order.
-    pub fn strip(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(|tab| tab.beside.is_none() && tab.window == Window::Main)
+    pub fn grid(&self, id: TabId) -> Option<&Grid> {
+        self.grids.iter().find(|grid| grid.contains(id))
     }
 
-    /// One entry per window, in the order in which they would return.
-    pub fn detached(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(|tab| tab.beside.is_none() && tab.window != Window::Main)
+    fn index(&self, id: TabId) -> Option<usize> {
+        self.grids.iter().position(|grid| grid.contains(id))
+    }
+
+    pub fn strip_entry(&self, id: TabId) -> Option<TabId> {
+        Some(self.grid(id)?.first().id)
+    }
+
+    pub fn strip(&self) -> impl DoubleEndedIterator<Item = &Grid> {
+        self.grids.iter().filter(|grid| grid.window == Window::Main)
+    }
+
+    pub fn detached(&self) -> impl Iterator<Item = &Grid> {
+        self.grids.iter().filter(|grid| grid.window != Window::Main)
     }
 
     pub fn front(&self, window: Window) -> Option<&Tab> {
         if window == Window::Main {
             return self.focused();
         }
-        self.tabs.iter().filter(|tab| tab.window == window).max_by_key(|tab| tab.front)
+        self.detached().find(|grid| grid.window == window).map(Grid::front)
     }
 
-    /// Both halves move. Their place in the list and their connections stay the same.
     pub fn detach(&mut self, id: TabId) -> Option<Window> {
-        let entry = self.strip_entry(id)?;
-        if self.tab(entry)?.window != Window::Main {
+        let index = self.index(id)?;
+        if self.grids[index].window != Window::Main {
             return None;
         }
-        let next = self.neighbour(entry);
-        let was_in_front = self.in_front(id);
         let window = Window::Detached(self.issue_id());
-        let front = self.recent_half(entry);
-        for tab in &mut self.tabs {
-            if tab.id == entry || tab.beside == Some(entry) {
-                tab.window = window;
-            }
-        }
+        self.grids[index].window = window;
+        let front = self.grids[index].front().id;
         self.focus(front);
-        if was_in_front {
-            self.show_neighbour(next);
+        if self.focused == Some(front) {
+            self.show_neighbour(index);
         }
         Some(window)
     }
 
     pub fn bring_back(&mut self, window: Window) {
-        if window == Window::Main {
+        let Some(grid) =
+            self.grids.iter_mut().find(|grid| grid.window == window && window != Window::Main)
+        else {
             return;
-        }
-        let Some(front) = self.front(window).map(|tab| tab.id) else { return };
-        for tab in &mut self.tabs {
-            if tab.window == window {
-                tab.window = Window::Main;
-            }
-        }
+        };
+        grid.window = Window::Main;
+        let front = grid.front().id;
         self.hidden.remove(&window);
         self.focus(front);
     }
 
-    fn neighbour(&self, entry: TabId) -> Option<TabId> {
-        let mut strip = self.strip().peekable();
-        let mut previous = None;
-        while let Some(tab) = strip.next() {
-            if tab.id == entry {
-                return strip.peek().map(|next| next.id).or(previous);
-            }
-            previous = Some(tab.id);
-        }
-        None
-    }
-
-    fn show_neighbour(&mut self, entry: Option<TabId>) {
+    fn show_neighbour(&mut self, index: usize) {
+        let (before, after) = self.grids.split_at(index);
+        let main = |grid: &&Grid| grid.window == Window::Main;
+        let neighbour = after.iter().find(main).or_else(|| before.iter().rev().find(main));
         self.focused = None;
-        if let Some(entry) = entry {
-            self.focus(self.recent_half(entry));
+        if let Some(grid) = neighbour {
+            self.focus(grid.front().id);
         }
-    }
-
-    /// The half of a strip entry that was in front last.
-    pub fn recent_half(&self, entry: TabId) -> TabId {
-        let halves = self.tab(entry).into_iter().chain(self.right_half(entry));
-        halves.max_by_key(|half| half.front).map_or(entry, |half| half.id)
-    }
-
-    pub fn right_half(&self, left: TabId) -> Option<&Tab> {
-        self.tabs.iter().find(|tab| tab.beside == Some(left))
-    }
-
-    /// The strip entry a pane belongs to: itself, or the tab it was split from.
-    pub fn strip_entry(&self, id: TabId) -> Option<TabId> {
-        self.tab(id).map(|tab| tab.beside.unwrap_or(id))
     }
 
     pub fn is_visible(&self, id: TabId) -> bool {
-        self.tab(id).is_some_and(|tab| !self.hidden.contains(&tab.window) && self.in_front(id))
-    }
-
-    fn in_front(&self, id: TabId) -> bool {
-        self.tab(id).is_some_and(|tab| {
-            tab.window != Window::Main
-                || self.strip_entry(id)
-                    == self.focused.and_then(|focused| self.strip_entry(focused))
+        self.grid(id).is_some_and(|grid| {
+            !self.hidden.contains(&grid.window)
+                && (grid.window != Window::Main || self.focused.is_some_and(|id| grid.contains(id)))
         })
     }
 
@@ -314,25 +368,16 @@ impl Workspace {
 
     /// The tab of a session that is the most alive, if it has any.
     pub fn tab_for(&self, session: &SessionId) -> Option<&Tab> {
-        self.most_alive(|tab| &tab.session.id == session)
+        self.most_alive(self.tabs().filter(|tab| &tab.session.id == session))
     }
 
     /// The tab where a profile can be opened. One that is still connected to
     /// where the profile or its jump hosts pointed before an edit is not.
     pub fn place_for(&self, session: &Session, jump_hosts: &[&Session]) -> Option<&Tab> {
-        let leads_there = |tab: &Tab| {
-            let is_like =
-                |(then, now): (&Session, &&Session)| then.fields.signs_in_like(&now.fields);
-            tab.session.fields.signs_in_like(&session.fields)
-                && tab.jump_hosts.len() == jump_hosts.len()
-                && tab.jump_hosts.iter().zip(jump_hosts).all(is_like)
-        };
-        self.most_alive(|tab| {
-            tab.session.id == session.id && (tab.state.can_retry() || leads_there(tab))
-        })
+        self.most_alive(self.tabs().filter(|tab| tab.is_place_for(session, jump_hosts)))
     }
 
-    fn most_alive(&self, matches: impl Fn(&Tab) -> bool) -> Option<&Tab> {
+    fn most_alive<'a>(&self, tabs: impl DoubleEndedIterator<Item = &'a Tab>) -> Option<&'a Tab> {
         let life = |tab: &Tab| match tab.state {
             TabState::Waiting(_) => 4,
             TabState::Open => 3,
@@ -341,8 +386,7 @@ impl Workspace {
             TabState::Ended(_) => 0,
         };
         // Of two that are equal, the one in front, or else the first.
-        let tabs = self.tabs.iter().rev().filter(|tab| matches(tab));
-        tabs.max_by_key(|tab| (life(tab), self.focused == Some(tab.id)))
+        tabs.rev().max_by_key(|tab| (life(tab), self.focused == Some(tab.id)))
     }
 
     /// Opens a profile, or brings its existing tab to the front.
@@ -351,76 +395,144 @@ impl Workspace {
             self.focus(existing);
             return Opened::Existing(existing);
         }
-        let (id, connection) = self.add(session, 0, None);
-        self.focus(id);
-        Opened::New(id, connection)
+        let id = self.open_another(session);
+        Opened::New(id, self.tab(id).unwrap().connection)
     }
 
-    /// Opens a profile in a tab of its own, even if it has one already.
     pub fn open_another(&mut self, session: Session) -> TabId {
-        let (id, _) = self.add(session, 0, None);
+        let tab = self.new_pane(session, 0);
+        let id = tab.id;
+        self.grids.push(Grid::new(tab));
         self.focus(id);
         id
     }
 
-    /// Opens a second, independent connection in a tab right behind the first.
     pub fn duplicate(&mut self, id: TabId) -> Option<TabId> {
-        let entry = self.strip_entry(id)?;
-        let place = self.tabs.iter().position(|tab| tab.id == entry)?;
+        let index = self.index(id)?;
         let tab = self.tab(id)?;
-        let (session, zoom) = (tab.session.clone(), tab.zoom);
-        let (copy, _) = self.add(session, zoom, None);
-        self.tabs[place + 1..].rotate_right(1);
-        self.focus(copy);
-        Some(copy)
+        let copy = self.new_pane(tab.session.clone(), tab.zoom);
+        let id = copy.id;
+        self.grids.insert(index + 1, Grid::new(copy));
+        self.focus(id);
+        Some(id)
     }
 
-    /// Opens a second, independent connection to the same profile beside `id`.
     pub fn split(&mut self, id: TabId) -> Option<(TabId, ConnectionId)> {
-        let left = self.tab(self.strip_entry(id)?)?;
-        if self.right_half(left.id).is_some() {
+        let tab = self.tab(id)?;
+        let added = self.insert(id, tab.session.clone(), tab.zoom)?;
+        Some((added, self.tab(added)?.connection))
+    }
+
+    /// Starts a folder or adds a choice to a grid. Only a lone tab in the main
+    /// window is free to move. A session already here means another connection.
+    pub fn gather(
+        &mut self,
+        after: Option<TabId>,
+        session: Session,
+        route: &[&Session],
+    ) -> Option<Opened> {
+        let here = after.and_then(|id| self.grid(id));
+        let already_here =
+            here.is_some_and(|grid| grid.panes.iter().any(|tab| tab.session.id == session.id));
+        let free = self.strip().filter(|grid| grid.panes.len() == 1).map(Grid::first);
+        let movable = self.most_alive(free.filter(|tab| tab.is_place_for(&session, route)));
+        if !already_here && let Some(tab) = movable {
+            let id = tab.id;
+            if let Some(target) = after {
+                if !self.join(id, target, Position::After) {
+                    return None;
+                }
+            } else {
+                let index = self.index(id)?;
+                self.grids[index..].rotate_left(1);
+                self.focus(id);
+            }
+            return Some(Opened::Existing(id));
+        }
+        let id = match after {
+            Some(target) => self.insert(target, session, 0)?,
+            None => self.open_another(session),
+        };
+        Some(Opened::New(id, self.tab(id)?.connection))
+    }
+
+    fn insert(&mut self, after: TabId, session: Session, zoom: i8) -> Option<TabId> {
+        let index = self.index(after)?;
+        if !self.grids[index].has_room_for(1) {
             return None;
         }
-        let (session, zoom, left) = (left.session.clone(), left.zoom, left.id);
-        let added = self.add(session, zoom, Some(left));
-        self.focus(added.0);
-        Some(added)
+        let tab = self.new_pane(session, zoom);
+        let id = tab.id;
+        self.grids[index].insert(after, Position::After, [tab]);
+        self.focus(id);
+        Some(id)
     }
 
-    fn add(&mut self, session: Session, zoom: i8, beside: Option<TabId>) -> (TabId, ConnectionId) {
-        let id = TabId(self.issue_id());
-        let connection = ConnectionId(self.issue_id());
-        // Half of a split takes the place of the other one when that closes.
-        let left = beside.and_then(|left| self.tab(left));
-        let number = left.map_or_else(|| self.free_number(&session.id), |left| left.number);
-        let window = left.map_or(Window::Main, |left| left.window);
-        self.tabs.push(Tab {
-            id,
-            window,
+    /// Move the entire source. Only the picker can target a detached window.
+    pub fn join(&mut self, source: TabId, target: TabId, position: Position) -> bool {
+        let Some(index) = self.index(source) else { return false };
+        let Some(destination) = self.grid(target) else { return false };
+        let grid = &self.grids[index];
+        if grid.window != Window::Main
+            || grid.contains(target)
+            || !destination.has_room_for(grid.panes.len())
+        {
+            return false;
+        }
+        let front = grid.front().id;
+        let leaves_main = self.focused == Some(front) && destination.window != Window::Main;
+        let mut moved = self.grids.remove(index);
+        // When a named grid joins another, its first pane carries the name.
+        if moved.panes[0].name.is_none() {
+            moved.panes[0].name = moved.name;
+        }
+        if leaves_main {
+            self.show_neighbour(index);
+        }
+        let index = self.index(target).unwrap();
+        self.grids[index].insert(target, position, moved.panes);
+        self.focus(front);
+        true
+    }
+
+    pub fn separate(&mut self, id: TabId) {
+        let Some(index) = self.index(id) else { return };
+        if self.grids[index].panes.len() > 1 {
+            let pane = self.grids[index].take(id);
+            self.grids.insert(index + 1, Grid::new(pane));
+            self.focus(id);
+        }
+    }
+
+    fn new_pane(&mut self, session: Session, zoom: i8) -> Tab {
+        Tab {
+            id: TabId(self.issue_id()),
+            connection: ConnectionId(self.issue_id()),
+            number: self.free_number(&session.id),
             session,
             jump_hosts: Vec::new(),
-            connection,
             state: TabState::Connecting,
             unread: 0,
             zoom,
-            number,
             name: None,
             front: 0,
-            beside,
-        });
-        (id, connection)
+        }
     }
 
-    /// Calls a tab something else until it closes. Without a name, it gets its usual one.
     pub fn rename(&mut self, id: TabId, name: String) {
-        if let Some(tab) = self.strip_entry(id).and_then(|entry| self.tab_mut(entry)) {
-            tab.name = (!name.is_empty()).then_some(name);
+        let Some(index) = self.index(id) else { return };
+        let grid = &mut self.grids[index];
+        let name = (!name.is_empty()).then_some(name);
+        if let [only] = grid.panes.as_mut_slice() {
+            only.name = name;
+        } else {
+            grid.name = name;
         }
     }
 
     fn free_number(&self, session: &SessionId) -> u32 {
         let is_taken =
-            |number| self.tabs.iter().any(|tab| tab.session.id == *session && tab.number == number);
+            |number| self.tabs().any(|tab| tab.session.id == *session && tab.number == number);
         (1..).find(|number| !is_taken(*number)).unwrap_or(1)
     }
 
@@ -434,46 +546,36 @@ impl Workspace {
     }
 
     pub fn focus(&mut self, id: TabId) {
-        let Some(tab) = self.tab(id) else { return };
-        let visible = !self.hidden.contains(&tab.window);
-        if tab.window == Window::Main {
+        let Some(index) = self.index(id) else { return };
+        let now = self.issue_id();
+        let grid = &mut self.grids[index];
+        if grid.window == Window::Main {
             self.focused = Some(id);
         }
-        let entry = self.strip_entry(id);
-        let now = self.issue_id();
-        for tab in &mut self.tabs {
+        let visible = !self.hidden.contains(&grid.window);
+        for tab in &mut grid.panes {
             if tab.id == id {
                 tab.front = now;
             }
-            if visible && Some(tab.beside.unwrap_or(tab.id)) == entry {
+            if visible {
                 tab.unread = 0;
             }
         }
     }
 
-    /// Closes one pane. The other half of a split stays open and takes focus,
-    /// and closing the last tab returns to the Sessions list.
     pub fn close(&mut self, id: TabId) -> Option<ConnectionId> {
-        let index = self.tabs.iter().position(|tab| tab.id == id)?;
-        let in_front = self.in_front(id);
-        let neighbour = self.neighbour(id);
-        let closed = self.tabs.remove(index);
-
-        let survivor = closed.beside.or_else(|| {
-            let right = self.tabs.iter().position(|tab| tab.beside == Some(id))?;
-            let mut right = self.tabs.remove(right);
-            right.beside = None;
-            right.name.clone_from(&closed.name);
-            let right_id = right.id;
-            self.tabs.insert(index, right);
-            Some(right_id)
-        });
-        if closed.window != Window::Main {
-            if survivor.is_none() {
-                self.hidden.remove(&closed.window);
+        let index = self.index(id)?;
+        let grid = &mut self.grids[index];
+        let closed = grid.take(id);
+        if grid.panes.is_empty() {
+            let removed = self.grids.remove(index);
+            if removed.window != Window::Main {
+                self.hidden.remove(&removed.window);
+            } else if self.focused == Some(id) {
+                self.show_neighbour(index);
             }
-        } else if in_front {
-            self.show_neighbour(survivor.or(neighbour));
+        } else if self.focused == Some(id) {
+            self.focused = Some(grid.front().id);
         }
         Some(closed.connection)
     }
@@ -505,7 +607,7 @@ impl Workspace {
     /// The tab a connection belongs to, unless that attempt is over.
     pub fn owner(&self, connection: ConnectionId) -> Option<TabId> {
         let current = |tab: &&Tab| tab.connection == connection && tab.state.is_live();
-        self.tabs.iter().find(current).map(|tab| tab.id)
+        self.tabs().find(current).map(|tab| tab.id)
     }
 
     /// Applies a state change reported by a connection. Returns the tab it
@@ -601,7 +703,7 @@ mod tests {
         workspace.show_sessions();
         assert_eq!(workspace.open(session("a"), &[]), Opened::Existing(first));
         assert_eq!(focused(&workspace), Some(first));
-        assert_eq!(workspace.tabs().len(), 2);
+        assert_eq!(workspace.tabs().count(), 2);
     }
 
     #[test]
@@ -617,20 +719,20 @@ mod tests {
         assert_ne!(workspace.tab(second).unwrap().connection, connection);
         assert_eq!(titles(&workspace), ["a", "a (2)", "b"]);
 
-        // Half of a split is copied into a tab too, and takes the name of a closed half.
+        // Each pane gets a number, even in a grid.
         let (half, _) = workspace.split(second).unwrap();
         workspace.duplicate(half).unwrap();
-        assert_eq!(titles(&workspace), ["a", "a (2)", "a (3)", "b"]);
+        assert_eq!(titles(&workspace), ["a", "a (2)", "a (4)", "b"]);
         workspace.close(second);
         workspace.close(first);
-        assert_eq!(titles(&workspace), ["a (2)", "a (3)", "b"], "a name stays what it was");
+        assert_eq!(titles(&workspace), ["a (3)", "a (4)", "b"], "a name stays what it was");
         workspace.open_another(session("a"));
-        assert_eq!(titles(&workspace), ["a (2)", "a (3)", "b", "a"]);
+        assert_eq!(titles(&workspace), ["a (3)", "a (4)", "b", "a"]);
     }
 
     #[test]
     fn a_name_stays_until_the_tab_closes() {
-        let title = |workspace: &Workspace, id| workspace.tab(id).unwrap().title().into_owned();
+        let title = |workspace: &Workspace, id| workspace.grid(id).unwrap().title().into_owned();
         let mut workspace = Workspace::default();
         let (first, connection) = open(&mut workspace, "a");
         workspace.rename(first, "logs".into());
@@ -646,7 +748,7 @@ mod tests {
         assert_eq!(title(&workspace, right), "both");
 
         workspace.rename(right, String::new());
-        assert_eq!(title(&workspace, right), "a");
+        assert_eq!(title(&workspace, right), "a (3)");
         workspace.rename(copy, "again".into());
         let id = workspace.tab(copy).unwrap().connection;
         workspace.set_state(id, TabState::Ended(None));
@@ -719,13 +821,13 @@ mod tests {
     fn the_strip_remembers_which_half_was_in_front() {
         let mut workspace = Workspace::default();
         let (left, _) = open(&mut workspace, "a");
-        assert_eq!(workspace.recent_half(left), left);
+        assert_eq!(workspace.grid(left).unwrap().front().id, left);
         let (right, _) = workspace.split(left).unwrap();
         workspace.show_sessions();
-        assert_eq!(workspace.recent_half(left), right);
+        assert_eq!(workspace.grid(left).unwrap().front().id, right);
         workspace.focus(left);
         workspace.show_sessions();
-        assert_eq!(workspace.recent_half(left), left);
+        assert_eq!(workspace.grid(left).unwrap().front().id, left);
     }
 
     #[test]
@@ -736,7 +838,10 @@ mod tests {
         assert_ne!(left_connection, right_connection);
         assert_eq!(workspace.strip().count(), 1);
         assert!(workspace.is_visible(left) && workspace.is_visible(right));
-        assert_eq!(workspace.split(right), None, "a split has two halves at most");
+        for _ in 2..MAX_PANES {
+            workspace.split(right).unwrap();
+        }
+        assert_eq!(workspace.split(right), None);
     }
 
     #[test]
@@ -751,8 +856,8 @@ mod tests {
             let (closed, kept) = if close_left { (left, right) } else { (right, left) };
             workspace.close(closed).unwrap();
             assert_eq!(focused(&workspace), Some(kept));
-            assert_eq!(workspace.right_half(kept).map(|tab| tab.id), None);
-            let strip: Vec<_> = workspace.strip().map(|tab| tab.id).collect();
+            assert_eq!(workspace.grid(kept).unwrap().panes().len(), 1);
+            let strip: Vec<_> = workspace.strip().map(|grid| grid.first().id).collect();
             assert_eq!((strip.len(), strip[1]), (3, kept), "the survivor keeps the place");
         }
     }
@@ -833,9 +938,12 @@ mod tests {
         assert_eq!(workspace.front(window).unwrap().id, left);
         assert_eq!(focused(&workspace), Some(after));
         workspace.bring_back(window);
-        assert_eq!(workspace.strip().map(|tab| tab.id).collect::<Vec<_>>(), [before, left, after]);
+        assert_eq!(
+            workspace.strip().map(|grid| grid.first().id).collect::<Vec<_>>(),
+            [before, left, after]
+        );
         assert_eq!(focused(&workspace), Some(left));
-        assert_eq!(workspace.right_half(left).unwrap().id, right);
+        assert_eq!(workspace.grid(left).unwrap().panes()[1].id, right);
         assert_eq!((workspace.owner(first), workspace.owner(second)), (Some(left), Some(right)));
     }
 
@@ -857,7 +965,10 @@ mod tests {
             assert_eq!(workspace.front(window).unwrap().id, kept);
             assert_eq!(workspace.front(window).unwrap().title(), "logs");
             let copy = workspace.duplicate(kept).unwrap();
-            assert_eq!(workspace.tab(copy).unwrap().title(), "a (2)");
+            assert_eq!(
+                workspace.tab(copy).unwrap().title(),
+                if close_left { "a" } else { "a (2)" }
+            );
             workspace.close(kept);
             assert!(workspace.front(window).is_none());
             assert_eq!(workspace.detached().count(), 1);
@@ -896,5 +1007,104 @@ mod tests {
         // The base size changed in the settings.
         assert_eq!(zoom(1, Zoom::In, -1..=19), 0);
         assert_eq!(zoom(1, Zoom::Reset, -5..=15), 0);
+    }
+
+    #[test]
+    fn a_grid_keeps_its_order_name_and_focus_history() {
+        let mut workspace = Workspace::default();
+        let (a, _) = open(&mut workspace, "a");
+        let (b, _) = open(&mut workspace, "b");
+        let (c, _) = open(&mut workspace, "c");
+        let (d, connection) = open(&mut workspace, "d");
+        workspace.rename(b, "server".into());
+        workspace.rename(d, "logs".into());
+        assert!(workspace.join(b, a, Position::Before));
+        assert!(workspace.join(c, a, Position::After));
+        assert!(workspace.join(d, c, Position::Before));
+        workspace.rename(a, "team".into());
+        let order = |w: &Workspace| w.tabs().map(|tab| tab.id).collect::<Vec<_>>();
+        assert_eq!(order(&workspace), [b, a, d, c]);
+        assert_eq!(workspace.tab(b).unwrap().title(), "server");
+        workspace.focus(d);
+        workspace.focus(a);
+        workspace.focus(b);
+        workspace.close(b);
+        assert_eq!(order(&workspace), [a, d, c]);
+        assert_eq!(focused(&workspace), Some(a));
+        workspace.focus(d);
+        workspace.close(d);
+        assert_eq!(order(&workspace), [a, c]);
+        assert_eq!(workspace.owner(connection), None);
+        assert_eq!(focused(&workspace), Some(a));
+        workspace.focus(c);
+        workspace.close(c);
+        assert_eq!(focused(&workspace), Some(a));
+        assert_eq!(workspace.tab(a).unwrap().title(), "team");
+    }
+
+    #[test]
+    fn moving_a_whole_grid_and_taking_a_pane_out_preserve_connections() {
+        let mut workspace = Workspace::default();
+        let (a, _) = open(&mut workspace, "a");
+        let (b, id) = open(&mut workspace, "b");
+        let (c, _) = open(&mut workspace, "c");
+        let (d, _) = open(&mut workspace, "d");
+        assert!(workspace.join(c, b, Position::After));
+        assert!(workspace.join(d, a, Position::After));
+        workspace.rename(b, "build".into());
+        assert!(workspace.join(c, d, Position::Before));
+        assert_eq!(workspace.tab(b).unwrap().title(), "build");
+        assert_eq!(workspace.tabs().map(|tab| tab.id).collect::<Vec<_>>(), [a, b, c, d]);
+        assert!(!workspace.join(b, c, Position::After));
+        let window = workspace.detach(a).unwrap();
+        workspace.separate(b);
+        assert_eq!(workspace.owner(id), Some(b));
+        assert_eq!(focused(&workspace), Some(b));
+        assert_eq!(workspace.front(window).unwrap().id, c);
+        workspace.bring_back(window);
+        assert_eq!(workspace.tabs().map(|tab| tab.id).collect::<Vec<_>>(), [a, c, d, b]);
+    }
+
+    #[test]
+    fn a_busier_connection_in_a_grid_does_not_hide_a_lone_tab() {
+        let mut workspace = Workspace::default();
+        let (a, _) = open(&mut workspace, "a");
+        let (b, live) = open(&mut workspace, "b");
+        workspace.split(b).unwrap();
+        workspace.set_state(live, TabState::Open);
+        let lone = workspace.duplicate(b).unwrap();
+        let connection = workspace.tab(lone).unwrap().connection;
+        assert_eq!(workspace.place_for(&session("b"), &[]).unwrap().id, b);
+        assert_eq!(workspace.gather(Some(a), session("b"), &[]), Some(Opened::Existing(lone)));
+        assert_eq!(workspace.owner(connection), Some(lone));
+        assert_eq!(workspace.strip_entry(lone), Some(a));
+        assert_eq!(workspace.grid(b).unwrap().panes().len(), 2);
+    }
+
+    #[test]
+    fn only_a_tab_on_its_own_going_to_the_same_place_is_free_to_move() {
+        let mut workspace = Workspace::default();
+        let (a, _) = open(&mut workspace, "a");
+        let (b, connection) = open(&mut workspace, "b");
+        let (c, _) = open(&mut workspace, "c");
+        let window = workspace.detach(c).unwrap();
+        assert_eq!(workspace.gather(Some(a), session("b"), &[]), Some(Opened::Existing(b)));
+        assert_eq!(workspace.owner(connection), Some(b));
+        let new = |w: &mut Workspace, after, name| {
+            let Some(Opened::New(id, _)) = w.gather(Some(after), session(name), &[]) else {
+                panic!()
+            };
+            id
+        };
+        let another = new(&mut workspace, a, "b");
+        assert_ne!(another, b);
+        new(&mut workspace, b, "c");
+        assert_eq!(workspace.front(window).unwrap().id, c);
+        let (d, _) = open(&mut workspace, "d");
+        new(&mut workspace, d, "a");
+        let (e, _) = open(&mut workspace, "e");
+        workspace.set_jump_hosts(e, vec![session("gate")]);
+        new(&mut workspace, d, "e");
+        assert_eq!(workspace.grid(e).unwrap().panes().len(), 1);
     }
 }
