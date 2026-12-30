@@ -541,6 +541,19 @@ impl Desktop {
         paints(self.window.output(), text)
     }
 
+    /// Where the pictures of a terminal are painted, and which part of each that is.
+    pub fn painted_pictures(&self) -> Vec<(egui::Rect, egui::Rect)> {
+        let shapes = self.window.output().shapes.iter();
+        let meshes = shapes.filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh),
+            _ => None,
+        });
+        let part = |mesh: &egui::Mesh| {
+            egui::Rect::from_points(&mesh.vertices.iter().map(|it| it.uv).collect::<Vec<_>>())
+        };
+        meshes.map(|mesh| (mesh.calc_bounds(), part(mesh))).collect()
+    }
+
     /// Clicks the control with this name and draws until the app closes its window.
     pub fn click_and_close(&mut self, label: &str) {
         self.control(label).click();
@@ -867,6 +880,18 @@ pub fn draw(scenes: Vec<Scene>) {
             });
         }
     });
+}
+
+/// The file of a picture with a frame, so that people see whether all of it is there.
+pub fn png(width: u32, height: u32) -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
+        let is_frame = x < 4 || y < 4 || x + 4 >= width || y + 4 >= height;
+        let [red, green] = [x * 255 / width, y * 255 / height].map(|part| part as u8);
+        image::Rgb(if is_frame { [240, 240, 240] } else { [red, green, 160] })
+    });
+    let mut file = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut file, image::ImageFormat::Png).unwrap();
+    file.into_inner()
 }
 
 /// What the list says about each of its rows, from top to bottom.

@@ -21,6 +21,7 @@ mod palette;
 mod pane;
 mod passkey;
 mod phone;
+mod picture;
 mod prompt;
 mod rows;
 mod secret_field;

@@ -47,6 +47,20 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 - About says in which folder RuneDesk keeps everything.
 - Screen readers hear the small explanations under a switch too.
 
+## Pictures in the terminal
+
+- **A click on the path of a picture opens it**, in a terminal on this computer and in an SSH session. It works like a click on a link, also in programs that use the mouse. It needs nothing from the program or the server, except SFTP in an SSH session.
+- RuneDesk shows PNG, JPEG, GIF, WebP and BMP files of up to 32 MiB. An animation stands still. The same pictures open from the files, too.
+- A path can be a whole one, start with `~`, or start in the folder of the program that has the keyboard. Where a Linux server does not tell that folder, the one that the shell reports counts, and then the home folder. On this computer it is the first folder that has the file, of those that the programs in the terminal are in.
+- A path with spaces has to be in quotes, unless it starts with the letter of a drive. A path that a program breaks into several lines only works if each line is full.
+- On Windows a path to another computer does not open, such as `\\server\share\a.png`. Windows would sign in there with the account of whoever clicked, and any output can contain such a path.
+- **Programs can draw pictures into the terminal**, with the graphics protocol of Kitty. They scroll with the text. RuneDesk only takes pictures that are in the output itself. A program cannot name a file to show, because on a server that would be a file of another computer. Animations, and pictures placed relative to others, are not there.
+- One terminal keeps up to 64 MiB of pictures. The oldest go first.
+- **Claude Code** asks the terminal for its name and only draws in those that it knows. So RuneDesk answers that question with `ghostty (RuneDesk …)`. Ghostty is a terminal with the same protocol. This works over SSH without any setup.
+- **Codex** looks at the variable `KITTY_WINDOW_ID`. RuneDesk sets it in a terminal on this computer. Most servers do not accept variables from outside. For Codex on a server, put `export KITTY_WINDOW_ID=1` into **Command to run after connecting**, or into the startup file of the shell there.
+- **On Windows, a terminal on this computer needs a newer console** than the one in the system, which takes pictures out. The installer and the portable archive bring one from Microsoft, `conpty.dll` and `OpenConsole.exe`. A portable copy that updates itself only replaces its program, so one from before these files needs a new download. Without them, everything but drawn pictures works.
+- tmux and screen hold drawn pictures back. A click on a path works there too, but only a whole path or one from the home folder is sure to be found.
+
 ## Sessions in their own windows
 
 - **Drag a tab outside the window and let go**, choose **Detach** in its menu, or search for **Detach this tab** with Ctrl+K. This works on Windows, Linux and macOS. Several windows can stay open, also while the main one is minimized.
@@ -231,7 +245,7 @@ What works, and how that is known. The test server is the one from the IronRDP p
 - The previews of 0.2.0 were called `runedesk-preview`. The installer, the packages for Linux and the updater take their place, and the library stays where it is.
 - Removing a package leaves the library and the saved secrets alone.
 - The installer for Windows is for one account and needs no administrator. If RuneDesk is open, the installer asks the person to close it, because their sessions would end otherwise.
-- On Windows the program needs nothing else, not even the C runtime from Microsoft. The portable version is that same program in an archive, with a small file that says so. It uses the same library as an installed one.
+- On Windows the program needs nothing else, not even the C runtime from Microsoft. Beside it is a newer console, for [pictures in the terminal](#pictures-in-the-terminal). The portable version is that same program in an archive, with a small file that says so. It uses the same library as an installed one.
 - **The N editions of Windows lack Media Foundation** until somebody adds it. RuneDesk loads that library at its first use. Without it, remote desktops do without H.264, as on Linux.
 - The program for Windows does not hold the paths of the computer that built it, because the name of an account would be in them.
 - On Linux the packages need glibc 2.35, so Ubuntu 22.04, Debian 12, Fedora 36 or something newer. They ask the package manager for the libraries that the window needs.
@@ -362,6 +376,7 @@ The tests use the real interface without a window, real servers on the same comp
 - **On Linux:** Wayland with a scale of 150%, polkit, a security key without root, sound, and FreeRDP from the menu.
 - **On a Mac:** everything beyond opening the window.
 - **On a phone:** a real device, its keyboard in other languages, and the prompts for a fingerprint or a face.
+- Pictures from Claude Code and Codex with a real account, on a server and in long sessions. On Windows, Claude Code 2.1.354 and codex-cli 0.179.0 drew them in a terminal on this computer, with a made-up key and a stand-in for the model.
 - Sixteen busy sessions on real servers at once, especially several remote desktops sharing a graphics card. The tests draw invented output in a window without a window manager.
 - A screen reader, and hours of use without a break.
 

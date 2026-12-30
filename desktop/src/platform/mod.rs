@@ -8,6 +8,8 @@ pub mod keyboard;
 pub mod paths;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub mod phone;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod programs;
 pub mod rights;
 pub mod security_key;
 pub mod shell;

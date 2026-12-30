@@ -1,9 +1,10 @@
 //! Which folder the shell is in: what the server knows about it, or what it says
 //! itself (OSC 7).
 
-use alacritty_terminal::vte::{Parser, Perform};
+use alacritty_terminal::vte::{Params, Parser, Perform};
 
 use super::limit::CUT;
+use super::questions::Question;
 use crate::files::{RemotePath, readable};
 
 /// Listens to everything a terminal prints. Nothing is ever typed to find out.
@@ -57,11 +58,17 @@ struct Heard {
     /// The last report, if it is not clear whether it is from here.
     unclear: Option<(Vec<u8>, RemotePath)>,
     folder: Option<RemotePath>,
+    questions: Vec<Question>,
 }
 
 impl Listener {
     pub fn listen(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.heard, bytes);
+    }
+
+    /// What programs asked since the last time.
+    pub fn questions(&mut self) -> impl Iterator<Item = Question> {
+        self.heard.questions.drain(..)
     }
 
     /// Something was typed into the shell.
@@ -98,6 +105,10 @@ impl Listener {
 }
 
 impl Perform for Heard {
+    fn csi_dispatch(&mut self, params: &Params, between: &[u8], is_cut: bool, action: char) {
+        self.questions.extend(Question::read(params, between, action).filter(|_| !is_cut));
+    }
+
     fn osc_dispatch(&mut self, parts: &[&[u8]], _: bool) {
         // The parser drops whatever comes after this many.
         const MOST_PARTS: usize = 16;
@@ -128,7 +139,7 @@ fn read(address: &[u8]) -> Option<(Vec<u8>, RemotePath)> {
 }
 
 /// Replaces each `%` and the two digits after it with the byte they stand for.
-fn decode(text: &[u8]) -> Option<Vec<u8>> {
+pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
     let digit = |digit: u8| char::from(digit).to_digit(16);
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.iter().copied();

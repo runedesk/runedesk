@@ -307,6 +307,35 @@ fn openssh_has_a_shell_and_files_on_one_connection() {
 
 #[test]
 #[ignore = "needs the server that openssh.sh starts"]
+fn openssh_finds_a_picture_where_the_program_is_that_wrote_about_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let [shell, program] = ["shell", "program"].map(|name| folder.path().join(name));
+    for place in [&shell, &program] {
+        fs::create_dir(place).unwrap();
+        fs::write(place.join("a.png"), place.to_str().unwrap()).unwrap();
+    }
+    let mut client = Client::new();
+    let attempt = sign_in(&mut client, Protocol::Ssh);
+    let mut screen = Screen::of(&client, &attempt);
+    let mut look = || {
+        let picture = screen.do_it(Work::Look { path: "a.png".to_owned(), folder: None });
+        let Answer::Picture(contents) = picture else { panic!("{picture:?}") };
+        PathBuf::from(String::from_utf8(contents.0).unwrap())
+    };
+    client.type_text(&attempt, &format!("cd {}; echo in $?\r", shell.display()));
+    attempt.wait_for("\nin 0");
+    assert_eq!(look(), shell);
+    let command = format!("env -C {} sh -c 'echo it runs; cat'\r", program.display());
+    client.type_text(&attempt, &command);
+    attempt.wait_for("\nit runs");
+    assert_eq!(look(), program);
+    client.type_text(&attempt, "\u{4}");
+    client.connections.close(attempt.connection);
+    client.expect_no_tasks();
+}
+
+#[test]
+#[ignore = "needs the server that openssh.sh starts"]
 fn openssh_forwards_ports_in_both_directions() {
     let service = Service::echo("");
     let mut client = Client::new();

@@ -6,9 +6,14 @@
 mod colors;
 mod command_line;
 mod folder;
+mod graphics;
 pub mod input;
 mod limit;
 mod links;
+mod picture_path;
+mod pictures;
+mod placeholder;
+mod questions;
 mod screen;
 mod search;
 
@@ -29,8 +34,11 @@ pub use colors::{BACKGROUND, CURSOR, FOREGROUND, Rgb};
 use command_line::CommandLine;
 use folder::Listener;
 pub use folder::{BASH_REPORT, Lookup, Place};
-use limit::Limit;
-pub use links::{Link, is_web};
+use graphics::Command;
+use limit::{Limit, Piece};
+pub use links::{Link, LinkKind, is_web};
+use pictures::Pictures;
+pub use pictures::{Picture, Slice};
 pub use screen::{Cell, Cursor, Mark, Screen, Underline};
 use search::Search;
 
@@ -103,6 +111,8 @@ pub struct Terminal {
     parser: Processor<StdSyncHandler>,
     limit: Limit,
     listener: Listener,
+    pictures: Pictures,
+    outbox: Outbox,
     events: mpsc::Receiver<Event>,
     size: GridSize,
     /// The size of one cell in pixels, for programs that ask.
@@ -126,12 +136,15 @@ impl Terminal {
             osc52: Osc52::Disabled,
             ..Config::default()
         };
-        let term = Term::new(config, &size, Outbox(outbox));
+        let outbox = Outbox(outbox);
+        let term = Term::new(config, &size, outbox.clone());
         Self {
             term,
             parser: Processor::new(),
             limit: Limit::default(),
             listener: Listener::default(),
+            pictures: Pictures::default(),
+            outbox,
             events,
             size,
             cell: (8, 16),
@@ -152,10 +165,23 @@ impl Terminal {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.blank &= bytes.is_empty();
         self.process(|this| {
-            let Self { limit, listener, parser, term, .. } = this;
-            limit.pass(bytes, |bytes| {
-                listener.listen(bytes);
-                parser.advance(term, bytes);
+            let Self { limit, listener, parser, term, pictures, outbox, cell, .. } = this;
+            let answer = |text: String| outbox.send_event(Event::PtyWrite(text));
+            limit.pass(bytes, |piece| match piece {
+                Piece::Output(bytes) => {
+                    listener.listen(bytes);
+                    listener.questions().for_each(|question| answer(question.answer(*cell)));
+                    parser.advance(term, bytes);
+                }
+                Piece::Graphics(command) => {
+                    let Some(command) = Command::read(command) else { return };
+                    // The emulator may hold back an update of the screen until it is whole,
+                    // but the picture goes where that puts the cursor.
+                    if command.0.needs_the_text() {
+                        parser.stop_sync(term);
+                    }
+                    pictures.obey(command, term, *cell).into_iter().for_each(answer);
+                }
             });
         })
     }
@@ -320,6 +346,7 @@ impl Terminal {
         }
         self.parser = Processor::new();
         self.limit = Limit::default();
+        self.pictures.restart();
         // Main screen, no scroll region, normal keys, visible cursor, no mouse
         // or focus reports, no bracketed paste, plain text in plain colours.
         self.feed(
@@ -335,6 +362,17 @@ impl Terminal {
 
     pub fn size(&self) -> GridSize {
         self.size
+    }
+
+    /// The size of one cell in pixels.
+    pub fn cell(&self) -> (u16, u16) {
+        self.cell
+    }
+
+    /// The size of the whole grid in pixels, for programs that show pictures.
+    pub fn pixels(&self) -> [u32; 2] {
+        let GridSize { columns, lines } = self.size;
+        [u32::from(columns) * u32::from(self.cell.0), u32::from(lines) * u32::from(self.cell.1)]
     }
 
     /// Fits the grid to its pane. A pane too small for any grid changes nothing.
@@ -359,7 +397,7 @@ impl Terminal {
     }
 
     pub fn screen(&mut self) -> Screen {
-        Screen::of(&self.term, self.search.as_mut())
+        Screen::of(&self.term, self.search.as_mut(), &self.pictures)
     }
 
     /// How many lines back in time the top of the pane is, and how many there are.
@@ -442,6 +480,7 @@ impl Terminal {
             let line_end = if selection.ty == SelectionType::Lines { "\n" } else { "" };
             self.text_between(start, end) + line_end
         };
+        let text = placeholder::without(text);
         (!text.is_empty()).then_some(text)
     }
 

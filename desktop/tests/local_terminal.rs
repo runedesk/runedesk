@@ -9,6 +9,7 @@ mod server;
 use std::time::{Duration, Instant};
 
 use client::{Attempt, Client, until};
+use runedesk::files::{Answer, Contents, Order as FileOrder, Ticket, Work};
 use runedesk::librarian::SecretChange;
 use runedesk::metrics::Report;
 use runedesk::metrics::limits::{Claude, Order};
@@ -25,7 +26,7 @@ mod commands {
     /// Prints 40002, which is not in the command itself.
     pub const SUM: &str = "set /a 40000+2\r";
     pub const SIZE: &str = "mode con\r";
-    pub const KIND: &str = "echo it is %TERM%\r";
+    pub const KIND: &str = "echo it is %TERM% in %TERM_PROGRAM%\r";
     pub const LINES: &str = "for /l %i in (1,1,20000) do @echo line %i";
     pub const FLOOD: &str = "for /l %i in (1,0,2) do @echo flood\r";
 }
@@ -37,7 +38,7 @@ mod commands {
     pub const RUN: &str = "";
     pub const SUM: &str = "echo $((40000+2))\r";
     pub const SIZE: &str = "stty size\r";
-    pub const KIND: &str = "echo it is $TERM\r";
+    pub const KIND: &str = "echo it is $TERM in $TERM_PROGRAM\r";
     pub const LINES: &str = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); echo line $i; done";
     pub const FLOOD: &str = "while true; do echo flood; done\r";
 }
@@ -92,7 +93,7 @@ fn samples_come_each_second_only_while_someone_looks_and_end_with_the_shell() {
     client.send(&attempt, Input::Metrics(false));
     // The answer means the worker has taken the stop order ahead of these keys.
     client.type_text(&attempt, commands::KIND);
-    attempt.wait_for("it is xterm-256color");
+    attempt.wait_for("it is xterm-256color in RuneDesk");
     let stopped = client.reports_of(attempt.connection);
     std::thread::sleep(Duration::from_millis(1300));
     assert_eq!(client.reports_of(attempt.connection), stopped);
@@ -204,7 +205,7 @@ fn a_shell_does_what_is_typed_until_it_exits() {
     client.type_text(&attempt, commands::SUM);
     attempt.wait_for("40002");
     client.type_text(&attempt, commands::KIND);
-    attempt.wait_for("it is xterm-256color");
+    attempt.wait_for("it is xterm-256color in RuneDesk");
     client.type_text(&attempt, "exit\r");
     assert_eq!(client.next(&mut attempt), Progress::Ended(None));
 }
@@ -230,6 +231,51 @@ fn output_that_is_still_waiting_when_a_program_ends_is_not_lost() {
     drop(busy);
     assert_eq!(client.next(&mut attempt), Progress::Ended(None));
     assert!(attempt.text().contains("line 20000"), "{}", attempt.text());
+}
+
+#[test]
+fn a_picture_is_read_from_where_the_shell_went() {
+    let mut client = Client::new();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("out")).unwrap();
+    std::fs::write(directory.path().join("out/plot.png"), "a plot").unwrap();
+    let mut attempt = start_in(&mut client, commands::SHELL, Some(directory.path()));
+    client.opened(&mut attempt);
+    client.type_text(&attempt, "cd out\r");
+    client.type_text(&attempt, commands::SUM);
+    attempt.wait_for("40002");
+    let mut look = |path: &str| {
+        let work = Work::Look { path: path.to_owned(), folder: None };
+        client.send(&attempt, Input::Files(FileOrder::Start(Ticket(1), work)));
+        match client.next(&mut attempt) {
+            Progress::Files(Ticket(1), answer) => answer,
+            other => panic!("{other:?}"),
+        }
+    };
+    let found = Answer::Picture(Contents(b"a plot".to_vec()));
+    let whole = directory.path().join("out").join("plot.png");
+    for path in ["plot.png", "out/plot.png", whole.to_str().unwrap()] {
+        assert_eq!(look(path), found, "{path}");
+    }
+    assert!(matches!(look("other.png"), Answer::Failed(reason) if reason.contains("other.png")));
+}
+
+/// The console that comes with Windows takes the picture out. Our packages have a newer one.
+#[cfg_attr(windows, ignore = "needs conpty.dll and OpenConsole.exe beside this program")]
+#[test]
+fn a_picture_gets_here_from_a_program() {
+    let mut client = Client::new();
+    let directory = tempfile::tempdir().unwrap();
+    // One red pixel, in two cells.
+    let picture = "before\r\n\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=1;/wAA\x1b\\ after\r\n";
+    std::fs::write(directory.path().join("marker.txt"), picture).unwrap();
+    let mut attempt = start_in(&mut client, commands::READ, Some(directory.path()));
+    client.opened(&mut attempt);
+    assert_eq!(client.next(&mut attempt), Progress::Ended(None));
+    let screen = attempt.terminal.lock().screen();
+    let places: Vec<_> =
+        screen.pictures.iter().map(|it| (it.line, it.column, it.columns)).collect();
+    assert_eq!((places, screen.text().as_str()), (vec![(1, 0, 2)], "before\n   after"));
 }
 
 /// Elsewhere a shell starts and says so itself.

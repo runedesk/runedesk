@@ -9,6 +9,8 @@ use alacritty_terminal::term::{point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::CursorShape;
 
 use super::colors::{self, Rgb};
+use super::pictures::{Pictures, Slice};
+use super::placeholder;
 use super::search::Search;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,10 +77,16 @@ pub struct Screen {
     /// How many lines back in time the top of the pane is, and how many there are.
     pub scrolled: usize,
     pub history: usize,
+    /// The parts of pictures, from the top to the bottom.
+    pub pictures: Vec<Slice>,
 }
 
 impl Screen {
-    pub(super) fn of<T: EventListener>(term: &Term<T>, search: Option<&mut Search>) -> Self {
+    pub(super) fn of<T: EventListener>(
+        term: &Term<T>,
+        search: Option<&mut Search>,
+        pictures: &Pictures,
+    ) -> Self {
         let columns = term.columns();
         let content = term.renderable_content();
         let offset = content.display_offset;
@@ -112,12 +120,13 @@ impl Screen {
             let flags = cell.flags;
             let (color, background) = colors::of_cell(term, cell.fg, cell.bg, flags);
             let half = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-            let blank = flags.intersects(half) || cell.c.is_control();
+            let is_picture = cell.c == placeholder::CHARACTER;
+            let blank = flags.intersects(half) || cell.c.is_control() || is_picture;
             Cell {
                 character: if blank { ' ' } else { cell.c },
                 accents: cell
                     .zerowidth()
-                    .filter(|accents| !accents.is_empty())
+                    .filter(|accents| !accents.is_empty() && !is_picture)
                     .map(|accents| accents.iter().take(ACCENTS).collect()),
                 color,
                 background,
@@ -142,7 +151,8 @@ impl Screen {
             blinking: term.cursor_style().blinking,
             color: colors::current(term, colors::CURSOR_INDEX),
         });
-        Self { columns, cells, cursor, scrolled: offset, history: term.history_size() }
+        let pictures = pictures.visible(term, offset);
+        Self { columns, cells, cursor, scrolled: offset, history: term.history_size(), pictures }
     }
 
     pub fn rows(&self) -> impl Iterator<Item = &[Cell]> {

@@ -3,6 +3,7 @@
 use egui::{Context, Id, Key, Modifiers, RichText, Ui};
 use fastframe_ui::{AlertDialog, AlertDialogAction, Button, Dialog as Window, Input};
 
+use super::picture::PictureForm;
 use super::text::TextForm;
 use crate::files::{FileName, Kind, RemotePath, Ticket, Work};
 use crate::ui::widgets::{self, field};
@@ -16,6 +17,7 @@ pub enum Dialog {
         kind: Kind,
     },
     Text(TextForm),
+    Picture(PictureForm),
 }
 
 /// What a dialog leads to.
@@ -53,7 +55,7 @@ impl Dialog {
         match self {
             Self::Name(form) => form.waiting == Some(ticket),
             Self::Text(text) => text.is_waiting_for(ticket),
-            Self::Delete { .. } => false,
+            Self::Delete { .. } | Self::Picture(_) => false,
         }
     }
 
@@ -65,7 +67,7 @@ impl Dialog {
                 text.wait_for(ticket);
                 Some(Self::Text(text))
             }
-            Self::Delete { .. } => None,
+            Self::Delete { .. } | Self::Picture(_) => None,
         }
     }
 
@@ -74,7 +76,7 @@ impl Dialog {
         match self {
             Self::Name(form) => form.failed(reason),
             Self::Text(text) => text.failed(reason),
-            Self::Delete { .. } => {}
+            Self::Delete { .. } | Self::Picture(_) => {}
         }
     }
 
@@ -82,7 +84,7 @@ impl Dialog {
         match self {
             Self::Text(text) => text.take_keyboard(),
             Self::Name(form) => form.field = None,
-            Self::Delete { .. } => {}
+            Self::Delete { .. } | Self::Picture(_) => {}
         }
     }
 
@@ -91,6 +93,7 @@ impl Dialog {
             Self::Name(form) => form.show(ctx, tab),
             Self::Delete { path, kind } => confirm_delete(ctx, path, *kind),
             Self::Text(text) => text.show(ctx, tab),
+            Self::Picture(picture) => picture.show(ctx),
         }
     }
 }

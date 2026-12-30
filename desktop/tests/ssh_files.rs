@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use client::files::{Screen, local, names, names_in, noise, path, text, upload};
 use client::{Attempt, Client, ready, secret, until};
-use runedesk::files::{Answer, Contents, Kind, PREVIEW, RemotePath, Ticket, Transfer, Work};
+use runedesk::files::{
+    Answer, Contents, Kind, PICTURE, PREVIEW, RemotePath, Ticket, Transfer, Work,
+};
 use runedesk::librarian::SecretChange;
 use runedesk::model::{Protocol, SessionFields, SshOptions};
 use runedesk::runtime::{Input, Progress};
@@ -472,6 +474,67 @@ fn a_folder_without_an_end_is_cut_off_or_given_up() {
     }
     disk().invents = None;
     assert_eq!(names(&screen.list("/srv")), ["www"]);
+}
+
+fn look(path: &str, folder: Option<&str>) -> Work {
+    Work::Look { path: path.to_owned(), folder: folder.map(RemotePath::new) }
+}
+
+#[test]
+fn a_picture_is_read_from_where_a_program_wrote_about_it() {
+    let answers = &["\x01/srv/www\n\0"];
+    let (server, client, attempt) =
+        with_shell(Options { commands: Commands::Say(answers), ..Options::default() });
+    let bytes = noise(100_000);
+    let disk = || server.disk.lock().unwrap();
+    disk().put("/srv/www/a.png", Node::File(bytes.clone()));
+    disk().put("/home/dev/b.png", Node::File(b"b".to_vec()));
+    let mut screen = Screen::of(&client, &attempt);
+    let found = |bytes: &[u8]| Answer::Picture(Contents(bytes.to_vec()));
+    for place in ["/srv/www/a.png", "a.png", "./a.png", "../www/a.png"] {
+        // The folder of the program counts more than the one of the shell.
+        assert_eq!(screen.do_it(look(place, Some("/home/dev"))), found(&bytes), "{place}");
+    }
+    assert_eq!(screen.do_it(look("~/b.png", None)), found(b"b"));
+    assert_eq!(screen.do_it(Work::Open(path("/srv/www/a.png"))), found(&bytes));
+    assert_eq!(server.seen.lock().unwrap().asked, [1, 1, 1], "it only asks if it has to");
+    let reason = "Could not open “/srv/www/b.png”. It is not there.";
+    assert_eq!(screen.refusal(look("b.png", None)), reason);
+    assert_eq!(server.shells(), [""], "nothing was typed to find out");
+}
+
+#[test]
+fn without_the_folder_of_the_program_the_one_of_the_shell_or_the_home_counts() {
+    let (server, client, attempt) = with_shell(Options::default());
+    server.disk.lock().unwrap().put("/srv/www/a.png", Node::File(b"a".to_vec()));
+    server.disk.lock().unwrap().put("/home/dev/a.png", Node::File(b"home".to_vec()));
+    let mut screen = Screen::of(&client, &attempt);
+    let found = |bytes: &[u8]| Answer::Picture(Contents(bytes.to_vec()));
+    assert_eq!(screen.do_it(look("a.png", Some("/srv/www"))), found(b"a"));
+    assert_eq!(screen.do_it(look("a.png", None)), found(b"home"));
+}
+
+#[test]
+fn only_a_file_of_a_sensible_size_is_a_picture() {
+    let (server, client, attempt) = files_only(Options::default());
+    let disk = || server.disk.lock().unwrap();
+    disk().put("/srv/huge.png", Node::File(vec![0; PICTURE + 1]));
+    disk().put("/srv/disk.png", Node::Device);
+    disk().put("/srv/slow.png", Node::File(noise(20 * 1024 * 1024)));
+    let mut screen = Screen::of(&client, &attempt);
+    let reason = |what: &str, why: &str| format!("Could not open “/srv/{what}”. {why}");
+    let large = reason("huge.png", "It is too large to show it here.");
+    assert_eq!(screen.refusal(look("/srv/huge.png", None)), large);
+    assert_eq!(screen.refusal(Work::Open(path("/srv/huge.png"))), large);
+    let device = reason("disk.png", "It is not a file.");
+    assert_eq!(screen.refusal(look("/srv/disk.png", None)), device);
+
+    disk().pace = Duration::from_millis(5);
+    let ticket = screen.start(look("/srv/slow.png", None));
+    let is_read = || disk().requests.iter().any(|it| it.starts_with("read /srv/slow.png"));
+    until("it is on its way", || is_read().then_some(()));
+    screen.stop(ticket);
+    assert_eq!(screen.end(ticket), Answer::Stopped);
 }
 
 #[test]

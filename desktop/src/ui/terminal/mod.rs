@@ -2,6 +2,7 @@
 //! mouse do in it.
 
 mod draw;
+mod pictures;
 
 use egui::{
     Context, CursorIcon, Event, EventFilter, FontId, IMEPurpose, Id, ImeEvent, Key, Modifiers,
@@ -14,11 +15,13 @@ use super::keys::{self, Command, Place};
 use super::phone::{self, KeyRow};
 use super::theme;
 use super::{Action, Scene};
+use crate::model::Protocol;
 use crate::runtime::Input;
 use crate::terminal::input::{self, Button, Mouse};
-use crate::terminal::{GridSize, Link, Select, SharedTerminal, Spot, TermMode, Terminal};
+use crate::terminal::{GridSize, Link, LinkKind, Select, SharedTerminal, Spot, TermMode, Terminal};
 use crate::workspace::{Tab, TabId, TabState, Zoom};
 use draw::Metrics;
+use pictures::Textures;
 
 const PADDING: Vec2 = vec2(12.0, 8.0);
 const SCROLLBAR: f32 = 10.0;
@@ -49,6 +52,7 @@ pub struct View {
     composing: String,
     /// When the cursor last started to blink.
     blink_from: f64,
+    textures: Textures,
 }
 
 /// The left button is down on a link.
@@ -78,6 +82,8 @@ pub struct Wanted {
     pub find: bool,
     pub drawer: bool,
     pub paste: Option<String>,
+    /// The path of one to look at, as a program wrote it.
+    pub picture: Option<String>,
 }
 
 /// Whether a terminal can have the keyboard.
@@ -202,7 +208,9 @@ impl View {
         }
         self.tell_focus(scene, target, focused);
         if scene.is_phone {
-            self.touch(ui, scene, target, &layout, &response, keys);
+            if let Some(link) = self.touch(ui, scene, target, &layout, &response, keys) {
+                open(ui, link, &mut wanted);
+            }
         } else if scene.drag.is_none() {
             // A program that follows every move must not hear a tab being dragged over it.
             self.mouse(ui, scene, target, &layout, &response, &mut wanted);
@@ -212,7 +220,9 @@ impl View {
         // Nothing can be typed any more, or not yet.
         screen.cursor = screen.cursor.filter(|_| tab.state == TabState::Open);
         let time = ui.input(|input| input.time);
-        draw::screen(ui, &layout, &screen, focused, time - self.blink_from);
+        self.textures.keep_up(ui.ctx(), &screen.pictures);
+        let blinking = time - self.blink_from;
+        draw::screen(ui, &layout, &screen, &self.textures, focused, blinking);
         if focused && (keys.opens_keyboard || !scene.is_phone) {
             self.input_method(ui, &layout, &screen, id);
         }
@@ -349,10 +359,10 @@ impl View {
         let remote = uses_mouse(tab, mode, modifiers);
         self.wheel(ui, scene, target, layout, response, remote);
         let is_dragging = self.selecting || !self.held.is_empty();
-        let link = response.hover_pos().filter(|_| !is_dragging).and_then(|at| {
-            let spot = layout.spot(at);
-            terminal.lock().link_at(spot.column, spot.line)
-        });
+        let link = response
+            .hover_pos()
+            .filter(|_| !is_dragging)
+            .and_then(|at| link_at(target, layout.spot(at)));
         if let Some(link) = &link {
             draw::link(ui, layout, link);
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -361,10 +371,14 @@ impl View {
         }
         // A button pressed for the program must never paste on release.
         if remote && !self.selecting || !self.held.is_empty() || self.on_link.is_some() {
-            self.report_mouse(ui, scene, target, layout, response, mode);
+            if let Some(link) = self.report_mouse(ui, scene, target, layout, response, mode) {
+                open(ui, link, wanted);
+            }
             return;
         }
-        self.select(ui, scene, terminal, layout, response, link);
+        if let Some(link) = self.select(ui, scene, terminal, layout, response, link) {
+            open(ui, link, wanted);
+        }
         // On Linux the middle button pastes what was selected last, anywhere.
         if tab.state == TabState::Open && response.contains_pointer() {
             ui.input(|input| {
@@ -381,6 +395,7 @@ impl View {
         }
     }
 
+    /// Selects text. Returns the link below the pointer if this was a click on it.
     fn select(
         &mut self,
         ui: &Ui,
@@ -389,13 +404,13 @@ impl View {
         layout: &Layout,
         response: &Response,
         link: Option<Link>,
-    ) {
+    ) -> Option<Link> {
         let (pressed_at, now_at, alt) = ui.input(|input| {
             let pointer = &input.pointer;
             (pointer.press_origin(), pointer.interact_pos(), input.modifiers.alt)
         });
         let mut terminal = terminal.lock();
-        let mut selected = false;
+        let (mut selected, mut clicked) = (false, None);
         if response.drag_started_by(PointerButton::Primary)
             && let Some(from) = pressed_at
         {
@@ -415,8 +430,8 @@ impl View {
                 let lines = response.triple_clicked();
                 terminal.select(if lines { Select::Lines } else { Select::Words }, layout.spot(at));
                 selected = true;
-            } else if let Some(link) = link {
-                ui.ctx().open_url(OpenUrl::new_tab(link.url));
+            } else if link.is_some() {
+                clicked = link;
             } else {
                 terminal.clear_selection();
             }
@@ -428,6 +443,7 @@ impl View {
                 scene.actions.push(Action::Copy(text));
             }
         }
+        clicked
     }
 
     fn wheel(
@@ -496,6 +512,7 @@ impl View {
 
     /// What fingers do. They have no wheel and no second button, so one that moves
     /// scrolls. One that stays selects the word below it, and more while it moves on.
+    /// Returns the link that one touched.
     fn touch(
         &mut self,
         ui: &Ui,
@@ -504,10 +521,10 @@ impl View {
         layout: &Layout,
         response: &Response,
         keys: &mut KeyRow,
-    ) {
+    ) -> Option<Link> {
         let Target { tab, terminal } = target;
         let pointer = ui.input(|input| (input.pointer.interact_pos(), input.pointer.any_down()));
-        let (Some(at), is_down) = pointer else { return };
+        let (Some(at), is_down) = pointer else { return None };
         let spot = layout.spot(at);
         let mode = terminal.lock().mode();
         let remote = tab.state == TabState::Open && mode.intersects(TermMode::MOUSE_MODE);
@@ -517,7 +534,8 @@ impl View {
         } else if self.selecting {
             let mut terminal = terminal.lock();
             if is_down {
-                return extend_selection(ui, &mut terminal, layout, at);
+                extend_selection(ui, &mut terminal, layout, at);
+                return None;
             }
             self.selecting = false;
             // There is no key for it.
@@ -530,11 +548,11 @@ impl View {
             let lines = if remote { lines / LINES_PER_NOTCH } else { lines };
             self.scroll(scene, target, (spot, Modifiers::NONE), lines, remote);
         } else if response.clicked() {
-            let mut terminal = terminal.lock();
-            if let Some(link) = terminal.link_at(spot.column, spot.line) {
-                return ui.ctx().open_url(OpenUrl::new_tab(link.url));
+            let link = link_at(target, spot);
+            if link.is_some() {
+                return link;
             }
-            terminal.clear_selection();
+            terminal.lock().clear_selection();
             keys.opens_keyboard = true;
             let click = [Mouse::Press(Button::Left), Mouse::Release(Button::Left)];
             let reports = click
@@ -544,10 +562,12 @@ impl View {
                 scene.actions.push(Action::Send(tab.connection, Input::Keys(sent)));
             }
         }
+        None
     }
 
     /// Passes clicks and movement to a program that asked for them. A click on a link is
-    /// not for the program: it may run on a server, which has no browser to open it in.
+    /// not for the program: it may run on a server, which has no browser to open it in. So
+    /// this returns the link.
     fn report_mouse(
         &mut self,
         ui: &Ui,
@@ -556,8 +576,8 @@ impl View {
         layout: &Layout,
         response: &Response,
         mode: TermMode,
-    ) {
-        let Target { tab, terminal } = target;
+    ) -> Option<Link> {
+        let tab = target.tab;
         let events = ui.input(|input| input.events.clone());
         let last = layout.grid;
         let place = |at: Pos2| {
@@ -565,7 +585,7 @@ impl View {
             let last = (usize::from(last.columns.max(1)) - 1, usize::from(last.lines.max(1)) - 1);
             (spot.column.min(last.0), spot.line.min(last.1))
         };
-        let mut sent = Vec::new();
+        let (mut sent, mut clicked) = (Vec::new(), None);
         for event in events {
             let (event, at, modifiers) = match event {
                 Event::PointerButton { pos, button, pressed: true, modifiers } => {
@@ -581,7 +601,7 @@ impl View {
                     }
                     let at = place(pos);
                     if button == Button::Left && self.held.is_empty() {
-                        let link = terminal.lock().link_at(at.0, at.1);
+                        let link = link_at(target, layout.spot(pos));
                         self.on_link = link.map(|link| LinkClick { link, at, modifiers });
                         if self.on_link.is_some() {
                             continue;
@@ -602,7 +622,7 @@ impl View {
                     if button == Button::Left
                         && let Some(click) = self.on_link.take()
                     {
-                        ui.ctx().open_url(OpenUrl::new_tab(click.link.url));
+                        clicked = Some(click.link);
                         continue;
                     }
                     let Some(index) = self.held.iter().position(|held| *held == button) else {
@@ -640,6 +660,7 @@ impl View {
         if !sent.is_empty() {
             scene.actions.push(Action::Send(tab.connection, Input::Keys(sent)));
         }
+        clicked
     }
 
     fn scrollbar(&self, ui: &Ui, terminal: &SharedTerminal, layout: &Layout, id: Id) {
@@ -679,6 +700,22 @@ impl View {
                 should_interrupt_composition: false,
             });
         });
+    }
+}
+
+/// What a click there opens.
+fn link_at(Target { tab, terminal }: Target, spot: Spot) -> Option<Link> {
+    let fields = &tab.session.fields;
+    let has_pictures = tab.state == TabState::Open
+        && (fields.protocol == Protocol::Local || fields.offers_files());
+    let link = terminal.lock().link_at(spot.column, spot.line)?;
+    (link.kind == LinkKind::Web || has_pictures).then_some(link)
+}
+
+fn open(ui: &Ui, link: Link, wanted: &mut Wanted) {
+    match link.kind {
+        LinkKind::Web => ui.ctx().open_url(OpenUrl::new_tab(link.url)),
+        LinkKind::Picture => wanted.picture = Some(link.url),
     }
 }
 

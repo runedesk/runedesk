@@ -38,6 +38,23 @@ Copy-Item (Join-Path $metadata.target_directory "$target/release/runedesk.exe") 
 & $CargoAbout generate --locked --fail -c packaging/about.toml -o "$files/THIRD-PARTY.txt" packaging/about.hbs
 Copy-Item ../LICENSE "$files/LICENSE.txt"
 
+# The console that comes with Windows does not pass on the pictures that programs send. This
+# one from Microsoft does. The library for terminals takes it if it is beside the program.
+$console = 'microsoft.windows.console.conpty'
+$consoleVersion = '1.25.261218001'
+$consoleHash = '86E2D70F26646B6D717471D31D3C66651DE9C2D96FD3E893A798E1682C9054ED'
+$archive = Join-Path $packages 'console.zip'
+$source = "https://api.nuget.org/v3-flatcontainer/$console/$consoleVersion"
+Invoke-WebRequest "$source/$console.$consoleVersion.nupkg" -OutFile $archive
+$hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+if ($hash -ne $consoleHash) { throw "The console is not the one that was tested: $hash" }
+$unpacked = Join-Path $packages 'console'
+if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
+Expand-Archive $archive $unpacked
+Copy-Item "$unpacked/runtimes/win-x64/native/conpty.dll" $files
+Copy-Item "$unpacked/build/native/runtimes/x64/OpenConsole.exe" $files
+Get-Content packaging/windows/console-license.txt | Add-Content "$files/THIRD-PARTY.txt"
+
 # RuneDesk looks for an archive with this name, and for the program in this folder in it,
 # when it replaces a portable copy.
 $portable = Join-Path $packages 'portable'

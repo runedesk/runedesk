@@ -11,6 +11,8 @@ use crate::model::Millis;
 
 /// How much of a file a preview shows.
 pub const PREVIEW: usize = 256 * 1024;
+/// The largest file that is shown as a picture. A photo in full quality fits.
+pub const PICTURE: usize = 32 * 1024 * 1024;
 
 /// A path on a server. Servers do not have to use UTF-8, so it holds the bytes
 /// they sent.
@@ -67,6 +69,11 @@ impl RemotePath {
     /// if pasting it could do more than that.
     pub fn exact(&self) -> Option<&str> {
         std::str::from_utf8(&self.0).ok().filter(|text| !text.contains(char::is_control))
+    }
+
+    /// Whether what someone wrote leads to the same place from every folder.
+    pub fn is_whole(typed: &str) -> bool {
+        typed.starts_with('/') || typed == "~" || typed.starts_with("~/")
     }
 
     /// Where `typed` leads from this folder. `~` stands for `home`.
@@ -272,8 +279,14 @@ pub enum Order {
 pub enum Work {
     /// Lists a folder. `None` is the one the server starts in.
     List(Option<RemotePath>),
-    /// Lists the folder or reads the text file that a path leads to.
+    /// Lists the folder or reads the text or the picture that a path leads to.
     Open(RemotePath),
+    /// Reads a picture that a program in the terminal wrote about. If the path starts in no
+    /// folder, that is the one of the program, or else this one.
+    Look {
+        path: String,
+        folder: Option<RemotePath>,
+    },
     /// Writes a text file, but only if it still is what it was before. With `None`, it
     /// does not matter what is there now.
     Save {
@@ -314,6 +327,8 @@ pub enum Transfer {
 pub enum Answer {
     Listed(Listing),
     Read(Preview),
+    /// The whole file of a picture.
+    Picture(Contents),
     /// So many bytes of a transfer are done. More answers follow.
     Moved {
         done: u64,

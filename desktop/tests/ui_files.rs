@@ -795,6 +795,26 @@ fn files_that_do_not_open_at_all_say_why_and_can_be_tried_again() {
     assert_eq!(desktop.listed().len(), 5);
 }
 
+#[test]
+fn a_picture_opens_as_one() {
+    let mut desktop = Desktop::new(Options::default());
+    let remote = Host { connect: desktop.open("nas") };
+    remote.arrive(&mut desktop, HOME, &["photo.JPG"]);
+    in_menu(&mut desktop, "photo.JPG", "Open");
+    let (ticket, work) = remote.order(&desktop);
+    assert_eq!(work, Work::Open(path("/home/dev/photo.JPG")));
+    // What is in a file counts, and not its name. It is as large as there is room for.
+    let picture = Answer::Picture(Contents(harness::png(6_000, 3_000)));
+    remote.answer(&mut desktop, ticket, picture);
+    desktop.wait_gone("Opening the picture…");
+    let shown = desktop.window.get_by_role_and_label(Role::Image, "photo.JPG").rect();
+    assert!((shown.width() / shown.height() - 2.0).abs() < 0.02, "{shown:?}");
+    assert!(desktop.window.ctx.content_rect().contains_rect(shown), "{shown:?}");
+    desktop.click("Close");
+    assert!(!desktop.shows("photo.JPG, picture"));
+    assert_eq!(remote.orders(&desktop), []);
+}
+
 const NOTES: &str = "/home/dev/notes.txt";
 
 fn long_text() -> String {

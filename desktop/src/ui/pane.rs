@@ -27,7 +27,7 @@ use crate::files::{Answer, Ticket};
 use crate::model::Protocol;
 use crate::runtime;
 use crate::screen;
-use crate::terminal::input;
+use crate::terminal::{Place as Whereabouts, input};
 use crate::workspace::{ConnectionId, Tab, TabId, TabState, Window, Workspace, Zoom};
 
 /// How much of a paste its confirmation shows.
@@ -736,6 +736,13 @@ impl Pane {
         }
         if let Some(text) = wanted.paste {
             self.paste(ui, scene, target, text);
+        }
+        if let Some(path) = wanted.picture {
+            let folder = match terminal.lock().place() {
+                Whereabouts::Here(folder) => Some(folder),
+                _ => None,
+            };
+            self.files.look(scene, tab, path, folder);
         }
         if wanted.drawer {
             return match tools.shown {

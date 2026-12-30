@@ -15,9 +15,11 @@ use tokio::sync::oneshot;
 use super::handler::Handler;
 use super::{describe, granted};
 use crate::files::{
-    Answer, Contents, Entry, FileName, Kind, Listing, PREVIEW, Preview, RemotePath, Transfer, Work,
+    Answer, Contents, Entry, FileName, Kind, Listing, PICTURE, PREVIEW, Preview, RemotePath,
+    Transfer, Work,
 };
 use crate::model::Millis;
+use crate::picture;
 
 /// How much of a file one request reads or writes. Every server has to take
 /// this much.
@@ -154,6 +156,10 @@ impl Sftp {
         match work {
             Work::List(folder) => self.list(folder.as_ref(), &mut stop).await,
             Work::Open(path) => self.follow(&path, &mut stop).await,
+            Work::Look { path, folder } => {
+                let path = folder.as_ref().unwrap_or(&self.home).resolve(&path, &self.home);
+                self.open_picture(&path, &mut stop).await
+            }
             Work::Save { file, contents, before } => {
                 self.save(&file, &contents, before.as_ref()).await
             }
@@ -224,6 +230,10 @@ impl Sftp {
     async fn follow(&self, path: &RemotePath, stop: &mut Stop) -> Outcome<Answer> {
         let opened = async {
             let about = self.raw.stat(path.as_bytes()).await?.attrs;
+            let is_file = kind(&about) == Some(Kind::File);
+            if is_file && picture::is_name_of_one(&path.to_string()) {
+                return self.picture(path, about.size, stop).await;
+            }
             let list = async { self.entries(real_path(&self.raw, path).await?, stop).await };
             match kind(&about) {
                 Some(Kind::Folder) => return list.await,
@@ -241,6 +251,38 @@ impl Sftp {
             self.preview(path).await.map(Answer::Read)
         };
         opened.await.map_err(|problem| problem.at(&format!("Could not open “{path}”.")))
+    }
+
+    /// Reads a picture, and nothing else that may be there.
+    async fn open_picture(&self, path: &RemotePath, stop: &mut Stop) -> Outcome<Answer> {
+        let opened = async {
+            let about = self.raw.stat(path.as_bytes()).await?.attrs;
+            match kind(&about) {
+                Some(Kind::File) | None => self.picture(path, about.size, stop).await,
+                Some(_) => Err(Problem::new("It is not a file.")),
+            }
+        };
+        opened.await.map_err(|problem| problem.at(&format!("Could not open “{path}”.")))
+    }
+
+    async fn picture(
+        &self,
+        file: &RemotePath,
+        size: Option<u64>,
+        stop: &mut Stop,
+    ) -> Outcome<Answer> {
+        let too_large = || Problem::new("It is too large to show it here.");
+        if size.is_some_and(|size| size > PICTURE as u64) {
+            return Err(too_large());
+        }
+        tokio::select! {
+            // One byte more tells whether there is more.
+            bytes = self.start_of(file, PICTURE + 1) => match bytes? {
+                bytes if bytes.len() > PICTURE => Err(too_large()),
+                bytes => Ok(Answer::Picture(Contents(bytes))),
+            },
+            _ = stop => Ok(Answer::Stopped),
+        }
     }
 
     async fn preview(&self, file: &RemotePath) -> Outcome<Preview> {

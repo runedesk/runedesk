@@ -131,7 +131,7 @@ impl Link {
 /// A shell, the size it was opened with, and what to type into it first.
 struct Shell {
     channel: Channel<Msg>,
-    size: GridSize,
+    room: Room,
     cd: Option<String>,
     startup: Option<Vec<u8>>,
 }
@@ -305,12 +305,13 @@ impl Attempt {
         self.sign_in(link).await?;
         let failed = |error: russh::Error| Stop::Failed(describe(&error));
         let mut channel = self.server(link.handle.channel_open_session()).await?.map_err(failed)?;
-        let size = self.connect.terminal.lock().size();
-        let (columns, lines) = (size.columns.into(), size.lines.into());
+        let room = Room::of(&self.connect.terminal);
+        let (columns, lines) = (room.grid.columns.into(), room.grid.lines.into());
+        let [width, height] = room.pixels;
         // Lets Backspace remove a whole character, not only its last byte.
         let modes = [(Pty::IUTF8, 1)];
         channel
-            .request_pty(true, "xterm-256color", columns, lines, 0, 0, &modes)
+            .request_pty(true, "xterm-256color", columns, lines, width, height, &modes)
             .await
             .map_err(failed)?;
         let terminal = self.connect.terminal.clone();
@@ -332,7 +333,7 @@ impl Attempt {
             .map_err(Stop::because)?;
         let startup = fields.ssh.as_ref().and_then(|ssh| ssh.startup_command.as_deref());
         let startup = startup.map(|it| input::paste(&format!("{it}\n"), Default::default()));
-        Ok(Shell { channel, size, cd, startup })
+        Ok(Shell { channel, room, cd, startup })
     }
 
     /// Passes output and input along until the session is over. `printed` hears of
@@ -355,8 +356,9 @@ impl Attempt {
                         waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
                         remote.data_bytes(bytes).await
                     }
-                    Outgoing::Size(GridSize { columns, lines }) => {
-                        remote.window_change(columns.into(), lines.into(), 0, 0).await
+                    Outgoing::Room(Room { grid, pixels: [width, height] }) => {
+                        let (columns, lines) = (grid.columns.into(), grid.lines.into());
+                        remote.window_change(columns, lines, width, height).await
                     }
                 };
                 if sent.is_err() {
@@ -380,12 +382,12 @@ impl Attempt {
         };
         let terminal = self.connect.terminal.clone();
         let offers_files = self.connect.target.session.fields.offers_files();
-        let mut size = shell.size;
+        let mut room = shell.room;
         let mut follow_size = || {
-            let now = terminal.lock().size();
-            if now != size {
-                size = now;
-                push(Outgoing::Size(now));
+            let now = Room::of(&terminal);
+            if now.grid != room.grid {
+                room = now;
+                push(Outgoing::Room(now));
             }
         };
         let receive = async {
@@ -520,7 +522,21 @@ impl Tools {
 
 enum Outgoing {
     Bytes(Vec<u8>),
-    Size(GridSize),
+    Room(Room),
+}
+
+/// The size of a terminal. Programs that show pictures need it in pixels too.
+#[derive(Clone, Copy)]
+struct Room {
+    grid: GridSize,
+    pixels: [u32; 2],
+}
+
+impl Room {
+    fn of(terminal: &SharedTerminal) -> Self {
+        let terminal = terminal.lock();
+        Self { grid: terminal.size(), pixels: terminal.pixels() }
+    }
 }
 
 /// Shows output. Returns what the terminal answers, and when an update that a

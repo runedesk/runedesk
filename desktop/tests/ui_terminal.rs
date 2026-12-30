@@ -7,16 +7,19 @@ mod server;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use egui::os::OperatingSystem;
 use egui::{Event as Input_, Key, Modifiers, Vec2, vec2};
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use harness::{CTRL, Desktop, LOCKED, NOW, Options, Scene, listed};
+use runedesk::files::{Answer, Contents, Order, RemotePath, Work};
 use runedesk::model::TrustedKey;
 use runedesk::platform::files::Pick;
 use runedesk::platform::fonts::Found;
 use runedesk::runtime::{Connect, Input, Progress, SecretAnswer};
 use runedesk::store::{HostTrust, Library, SecretLink, SecretOwner, Store};
-use runedesk::terminal::GridSize;
+use runedesk::terminal::{GridSize, Lookup};
 use runedesk::trust::fingerprint;
 use runedesk::ui::Event;
 use runedesk::workspace::{HostKeyOffer, Question, SecretKind, SecretRequest, Standing};
@@ -1888,6 +1891,115 @@ fn a_link_also_opens_in_a_program_that_uses_the_mouse() {
     assert_eq!(desktop.typed(&connect), "\x1b[<0;26;1M\x1b[<0;26;1m");
 }
 
+/// The only thing that was asked about files since the last time.
+fn order(desktop: &Desktop, connect: &Connect) -> Option<Order> {
+    let inputs = desktop.inputs(connect).into_iter();
+    let mut orders = inputs.filter_map(|input| match input {
+        Input::Files(order) => Some(order),
+        _ => None,
+    });
+    let order = orders.next();
+    assert_eq!(orders.next(), None);
+    order
+}
+
+#[test]
+fn a_click_on_the_path_of_a_picture_shows_it() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    desktop.print(&connect, "Saved to out/plot.png now");
+    let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+    let cell = desktop.cell(&connect);
+    let at = pane.left_top() + vec2(12.0 + 12.5 * cell.x, 16.0);
+    let look = |desktop: &mut Desktop, expected: Option<&str>| {
+        desktop.click_at(at, 1);
+        desktop.window.run_ok();
+        let Some(Order::Start(ticket, Work::Look { path, folder })) = order(desktop, &connect)
+        else {
+            panic!("it does not look for the picture");
+        };
+        assert_eq!((path.as_str(), folder), ("out/plot.png", expected.map(RemotePath::new)));
+        assert!(desktop.shows("Opening the picture…"));
+        ticket
+    };
+    let ticket = look(&mut desktop, None);
+    assert_eq!(desktop.opened(), None, "a browser has nothing to do with it");
+    let answer = Answer::Picture(Contents(harness::png(300, 200)));
+    desktop.report(&connect, Progress::Files(ticket, answer.clone()));
+    desktop.wait_gone("Opening the picture…");
+    let is_picture = |window: &egui_kittest::Harness<'static, _>| {
+        window.query_by_role_and_label(egui::Role::Image, "plot.png").map(|it| it.rect().size())
+    };
+    assert_eq!(is_picture(&desktop.window), Some(vec2(300.0, 200.0)));
+    desktop.type_text("x");
+    desktop.press(Key::Escape);
+    assert_eq!(is_picture(&desktop.window), None);
+    desktop.type_text("y");
+    assert_eq!(desktop.typed(&connect), "y", "the terminal has the keyboard again");
+
+    // Whoever does not wait for it does not get it later. The shell may tell where it is.
+    connect.terminal.lock().set_lookup(Lookup::Found(RemotePath::new("/srv")));
+    let ticket = look(&mut desktop, Some("/srv"));
+    desktop.click("Close");
+    assert_eq!(order(&desktop, &connect), Some(Order::Stop(ticket)));
+    desktop.report(&connect, Progress::Files(ticket, answer));
+    assert_eq!(is_picture(&desktop.window), None);
+
+    for (answer, reason) in [
+        (Answer::Failed("It is not there.".to_owned()), "It is not there."),
+        (
+            Answer::Picture(Contents(b"no picture".to_vec())),
+            "This is not a picture that RuneDesk can show.",
+        ),
+    ] {
+        let ticket = look(&mut desktop, Some("/srv"));
+        desktop.report(&connect, Progress::Files(ticket, answer));
+        desktop.wait_for(reason);
+        desktop.press(Key::Escape);
+    }
+
+    // Nothing can be read any more.
+    desktop.report(&connect, Progress::Ended(None));
+    desktop.click_at(at, 1);
+    desktop.window.run_ok();
+    assert_eq!(order(&desktop, &connect), None);
+}
+
+#[test]
+fn a_picture_that_a_program_sends_is_painted_on_its_cells() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    let file = BASE64_STANDARD.encode(harness::png(40, 40));
+    desktop.print(&connect, &format!("\x1b[2;3H\x1b_Ga=T,f=100,i=1,c=4,r=2,q=2;{file}\x1b\\"));
+    let started = std::time::Instant::now();
+    while desktop.painted_pictures().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(20), "it is not painted");
+        std::thread::sleep(Duration::from_millis(5));
+        desktop.window.run_ok();
+    }
+    let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+    let cell = desktop.cell(&connect);
+    let origin = pane.left_top() + vec2(12.0, 8.0) + vec2(2.0, 1.0) * cell;
+    let row = |row: f32| {
+        let place =
+            egui::Rect::from_min_size(origin + vec2(0.0, row * cell.y), vec2(4.0, 1.0) * cell);
+        let part = egui::Rect::from_min_size(egui::pos2(0.0, row / 2.0), vec2(1.0, 0.5));
+        (place, part)
+    };
+    let painted = desktop.painted_pictures();
+    assert_eq!(painted.len(), 2);
+    for ((place, part), (expected, expected_part)) in painted.into_iter().zip([row(0.0), row(1.0)])
+    {
+        let is_close = |a: egui::Rect, b: egui::Rect, by: f32| {
+            (a.min - b.min).length() < by && (a.max - b.max).length() < by
+        };
+        assert!(is_close(place, expected, 1.0), "{place:?} instead of {expected:?}");
+        assert!(is_close(part, expected_part, 0.01), "{part:?} instead of {expected_part:?}");
+    }
+    desktop.print(&connect, "\x1b[2J");
+    assert!(desktop.painted_pictures().is_empty());
+}
+
 #[test]
 fn a_double_click_on_a_link_opens_it_once() {
     let mut desktop = Desktop::new(shared());
@@ -2027,6 +2139,22 @@ fn work(desktop: &mut Desktop) -> Connect {
     connect
 }
 
+/// What a program shows that knows about pictures.
+fn chat(desktop: &mut Desktop) -> Connect {
+    let connect = work(desktop);
+    let file = BASE64_STANDARD.encode(harness::png(640, 360));
+    let text = format!(
+        "claude\r\n\r\n\x1b[1m●\x1b[0m Here is the plot, in out/plot.png:\r\n\r\n  \
+         \x1b_Ga=T,f=100,i=1,r=12,q=2;{file}\x1b\\\r\n\r\n\x1b[1m●\x1b[0m Anything else?\r\n> "
+    );
+    desktop.print(&connect, &text);
+    while desktop.painted_pictures().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+        desktop.window.run_ok();
+    }
+    connect
+}
+
 fn scenes() -> Vec<Scene> {
     let light: fn() -> Options = || Options {
         size: Vec2::new(1440.0, 900.0),
@@ -2048,6 +2176,26 @@ fn scenes() -> Vec<Scene> {
             },
         ),
         ("trust-light", light, |desktop| ask(desktop, offer(Standing::New))),
+        ("picture-in-text", shared, |desktop| drop(chat(desktop))),
+        ("picture-dialog", shared, |desktop| {
+            let connect = chat(desktop);
+            let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+            let line = connect
+                .terminal
+                .lock()
+                .screen()
+                .text()
+                .lines()
+                .position(|line| line.contains("out/plot.png"));
+            let cell = desktop.cell(&connect);
+            let at = vec2(30.0, line.unwrap() as f32 + 0.5) * cell + vec2(12.0, 8.0);
+            desktop.click_at(pane.left_top() + at, 1);
+            desktop.window.run_ok();
+            let Some(Order::Start(ticket, _)) = order(desktop, &connect) else { unreachable!() };
+            let picture = Answer::Picture(Contents(harness::png(1600, 900)));
+            desktop.report(&connect, Progress::Files(ticket, picture));
+            desktop.wait_gone("Opening the picture…");
+        }),
         ("password", shared, |desktop| {
             ask(desktop, password(Some("The server did not accept that password.")));
         }),

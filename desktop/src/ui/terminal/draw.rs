@@ -7,6 +7,7 @@ use egui::{
     Ui, Vec2, vec2,
 };
 
+use super::pictures::Textures;
 use super::{Layout, font};
 use crate::terminal::{
     BACKGROUND, CURSOR, Cell, Cursor, FOREGROUND, Link, Mark, Rgb, Screen, Underline,
@@ -43,10 +44,22 @@ fn color(rgb: Rgb) -> Color32 {
 }
 
 /// `blinking` is how long the cursor has been doing that, in seconds.
-pub fn screen(ui: &Ui, layout: &Layout, screen: &Screen, focused: bool, blinking: f64) {
+pub fn screen(
+    ui: &Ui,
+    layout: &Layout,
+    screen: &Screen,
+    textures: &Textures,
+    focused: bool,
+    blinking: f64,
+) {
     let painter = ui.painter_at(layout.rect);
     painter.rect_filled(layout.rect, 0.0, color(BACKGROUND));
     painter.add(Shape::mesh(backgrounds(layout, screen)));
+    let pictures = |is_below_text: bool| {
+        let slices = screen.pictures.iter().filter(|slice| slice.is_below_text == is_below_text);
+        slices.for_each(|slice| textures.draw(&painter, layout, slice));
+    };
+    pictures(true);
     let cursor = screen.cursor.filter(|cursor| {
         let steady = !cursor.blinking || !focused;
         if !steady {
@@ -65,6 +78,7 @@ pub fn screen(ui: &Ui, layout: &Layout, screen: &Screen, focused: bool, blinking
         text(ui, &painter, layout, line, row, under_cursor);
         lines(&painter, layout, line, row);
     }
+    pictures(false);
     if let Some(cursor) = cursor.filter(|_| block.is_none()) {
         let rect = cursor_rect(layout, screen, &cursor);
         let fill = color(cursor.color);

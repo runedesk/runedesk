@@ -28,7 +28,7 @@ Allow about 4 GB for one set of caches, including the downloads for all four sys
 
 | System | Command, from `desktop/` | Needed besides Rust |
 | --- | --- | --- |
-| Windows, an installer and a portable archive | `packaging/windows/package.ps1` | The C++ tools of Visual Studio 2022, `cargo-about` 0.9.3, Inno Setup 6.7 |
+| Windows, an installer and a portable archive | `packaging/windows/package.ps1` | The C++ tools of Visual Studio 2022, `cargo-about` 0.9.3, Inno Setup 6.7. The script downloads the console from Microsoft and checks it |
 | Linux | `RUNTIME=<file> packaging/linux/package.sh` | A C compiler, `pkg-config`, `libasound2-dev`, `libdbus-1-dev`, `cargo-about` 0.9.3, `nfpm` 2.49.2, `appimagetool` 1.9.1 and its runtime, `jq` |
 | macOS, on a computer with Linux | `packaging/macos/sdk.sh <Zig> <new folder>` once, then `SDKROOT=<that folder> packaging/macos/package.sh` | `cargo-about` 0.9.3, Zig 0.16, Clang and LLVM 15, `rcodesign` 0.29, `icnsutils`, ImageMagick, `zip`, `jq` |
 | Android, on a computer with Linux | `packaging/android/package.sh` | `rustup target add aarch64-linux-android x86_64-linux-android`, a JDK 17, Android's platform 36, build tools 35.0.1 and NDK in `ANDROID_HOME` and `ANDROID_NDK_HOME`, `cargo-about` 0.9.3, `zip`, `jq` |

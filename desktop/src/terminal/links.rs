@@ -1,10 +1,13 @@
-//! Web addresses in what a shell printed.
+//! Web addresses and the paths of pictures in what a shell printed.
 
 use alacritty_terminal::Term;
-use alacritty_terminal::grid::BidirectionalIterator;
-use alacritty_terminal::index::Point;
+use alacritty_terminal::grid::{BidirectionalIterator, Dimensions};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::point_to_viewport;
+
+use super::{folder, picture_path};
+use crate::picture;
 
 /// How far an address may go on in each direction, in cells. It is looked for whenever the
 /// mouse is over some text, and a server can print text without any end.
@@ -14,9 +17,19 @@ const REACH: usize = 8 * 1024;
 /// most, so it always fits in.
 const LONGEST_SHOWN: usize = 300;
 
+/// What is behind a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Web,
+    /// A picture on the computer of the shell.
+    Picture,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
+    /// An address, or a path that may start in the folder of the shell.
     pub url: String,
+    pub kind: LinkKind,
     /// The first and last cell, as line and column on the visible grid. A link
     /// can start above it or go on below, which leaves that end open.
     pub start: Option<(usize, usize)>,
@@ -29,6 +42,18 @@ impl Link {
     /// The address for someone who wants to know where it leads. That is never
     /// hidden behind a long user name, which can look like an address itself.
     pub fn shown(&self) -> String {
+        let mut shown = match self.kind {
+            LinkKind::Web => self.with_server_first(),
+            LinkKind::Picture => self.url.clone(),
+        };
+        if let Some((end, _)) = shown.char_indices().nth(LONGEST_SHOWN) {
+            shown.truncate(end);
+            shown.push('…');
+        }
+        shown
+    }
+
+    fn with_server_first(&self) -> String {
         let (scheme, rest) = self.url.split_once("://").unwrap_or_default();
         // Browsers skip more slashes, and take one that leans back for a slash.
         let rest = rest.trim_start_matches(['/', '\\']);
@@ -37,12 +62,7 @@ impl Link {
             Some((_, server)) => format!("…@{server}"),
             None => server.to_owned(),
         };
-        let mut shown = format!("{scheme}://{server}{path}");
-        if let Some((end, _)) = shown.char_indices().nth(LONGEST_SHOWN) {
-            shown.truncate(end);
-            shown.push('…');
-        }
-        shown
+        format!("{scheme}://{server}{path}")
     }
 }
 
@@ -55,22 +75,41 @@ pub fn is_web(url: &str) -> bool {
     is_web && !url.chars().any(char::is_control)
 }
 
-/// The address at a point, either printed there or attached by the program.
-/// Only web addresses count: anything else could start a local program.
+/// The link at a point, either printed there or attached by the program. Only web addresses
+/// and pictures count: anything else could start a local program.
 pub fn at<T>(term: &Term<T>, point: Point) -> Option<Link> {
     let (url, start, end) = match term.grid()[point].hyperlink() {
         Some(_) => attached(term, point),
-        None => printed(term, point),
+        None => printed(term, point).or_else(|| printed_path(term, point)),
     }?;
-    if !is_web(&url) {
-        return None;
-    }
+    let (url, kind) = match is_web(&url) {
+        true => (url, LinkKind::Web),
+        false => (path(&url)?, LinkKind::Picture),
+    };
     let offset = term.grid().display_offset();
     let visible = |point| point_to_viewport(offset, point).map(|at| (at.line, at.column.0));
-    let mut link = Link { url, start: visible(start), end: visible(end), is_plain: false };
+    let (start_seen, end_seen) = (visible(start), visible(end));
+    let mut link = Link { url, kind, start: start_seen, end: end_seen, is_plain: false };
     // It adds line ends where a program broke the text itself.
     link.is_plain = term.bounds_to_string(start, end).replace('\n', "") == link.shown();
     Some(link)
+}
+
+/// The path of a picture, which may be written as an address.
+fn path(text: &str) -> Option<String> {
+    let path = match text.strip_prefix("file://") {
+        Some(rest) => {
+            let path = folder::decode(&rest.as_bytes()[rest.find('/')?..])?;
+            let path = String::from_utf8(path).ok()?;
+            // `/C:/a.png`
+            let has_drive = path.get(2..3) == Some(":");
+            if has_drive { path[1..].to_owned() } else { path }
+        }
+        None if text.contains("://") => return None,
+        None => text.to_owned(),
+    };
+    let is_fine = picture::is_name_of_one(&path) && !path.chars().any(char::is_control);
+    is_fine.then_some(path)
 }
 
 /// A link the program made itself, whose text can say anything.
@@ -134,6 +173,40 @@ fn printed<T>(term: &Term<T>, point: Point) -> Option<(String, Point, Point)> {
     (has_server && (start..=end).contains(&point)).then(|| (url.to_owned(), start, end))
 }
 
+/// The path of a picture in the text. It goes on in the next line as an address does.
+fn printed_path<T>(term: &Term<T>, point: Point) -> Option<(String, Point, Point)> {
+    let grid = term.grid();
+    let is_full = |line: Line| {
+        let last = &grid[line][term.last_column()];
+        !last.c.is_whitespace() || last.flags.intersects(SPACERS | Flags::WRAPLINE)
+    };
+    let most = (REACH / term.columns()) as i32;
+    let above = (1..=most).map(|lines| point.line - lines);
+    let above = above.take_while(|line| *line >= term.topmost_line() && is_full(*line));
+    let first = above.last().unwrap_or(point.line);
+    let below = (0..most).map(|lines| point.line + lines);
+    let below = below.take_while(|line| *line < term.bottommost_line() && is_full(*line));
+    let last = below.last().map_or(point.line, |line| line + 1);
+
+    let (mut text, mut points) = (String::new(), Vec::new());
+    for line in (first.0..=last.0).map(Line) {
+        for column in (0..term.columns()).map(Column) {
+            let cell = &grid[line][column];
+            if !cell.flags.intersects(SPACERS) {
+                points.push((text.len(), Point::new(line, column)));
+                text.push(cell.c);
+                text.extend(cell.zerowidth().into_iter().flatten());
+            }
+        }
+    }
+    // The other half of a wide character belongs to the first.
+    let position = points.partition_point(|(_, at)| *at <= point).checked_sub(1)?;
+    let path = picture_path::at(&text, points[position].0)?;
+    let cell_at = |byte: usize| points[points.partition_point(|(start, _)| *start <= byte) - 1].1;
+    let (start, end) = (cell_at(path.start), cell_at(path.end - 1));
+    Some((text[path].to_owned(), start, end))
+}
+
 /// What a wide character leaves empty beside it.
 const SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
 
@@ -182,7 +255,10 @@ mod tests {
 
     #[test]
     fn a_shown_address_always_names_its_server() {
-        let shown = |url: String| Link { url, start: None, end: None, is_plain: true }.shown();
+        let shown = |url: String| {
+            let kind = LinkKind::Web;
+            Link { url, kind, start: None, end: None, is_plain: true }.shown()
+        };
         let long = "x".repeat(1_000);
         for (url, expected) in [
             ("https://a.example:8443/b?c=d#e".to_owned(), "https://a.example:8443/b?c=d#e"),

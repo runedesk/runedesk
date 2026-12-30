@@ -25,12 +25,14 @@ fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" 
 fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0" }
 fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.20.0", features = ["reqwest"] }
+# Programs in a terminal may compress their pictures.
+flate2 = "1"
 fontdb = "0.24"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 hmac = "0.13"
-# Pictures on the clipboard of a remote desktop.
-image = { version = "0.25", default-features = false, features = ["bmp"] }
+# Pictures in files, in a terminal and on the clipboard of a remote desktop.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 # `sound` would need CMake, and the other features bring in more than a desktop.
 ironrdp-client = { version = "=0.3.0", default-features = false, features = [
     "clipboard",
@@ -185,6 +187,8 @@ webpki-root-certs = "1"
 
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6"
+# In which folders the programs in a terminal are.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 windows = { version = "0.62", features = [
     "Security_Credentials_UI",
     "Wdk_System_SystemServices",

@@ -3,6 +3,7 @@
 mod dialogs;
 mod list;
 mod markdown;
+mod picture;
 mod text;
 mod transfers;
 
@@ -30,6 +31,7 @@ use crate::terminal::{BASH_REPORT, Place as Whereabouts, SharedTerminal};
 use crate::workspace::{ConnectionId, Tab, TabId, TabState};
 use dialogs::{Dialog, Wish};
 use list::{Choice, List};
+use picture::PictureForm;
 use text::TextForm;
 use transfers::{News, Transfers};
 
@@ -234,6 +236,18 @@ impl Browser {
         ticket
     }
 
+    /// Opens a picture that a program in the terminal wrote about, in `folder` unless that
+    /// program is in another one.
+    pub fn look(&mut self, scene: &mut Scene, tab: &Tab, path: String, folder: Option<RemotePath>) {
+        self.belong_to(tab);
+        // A text may have waited for this connection.
+        if self.dialog.is_none() {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+            let ticket = self.start(scene, tab, Work::Look { path, folder });
+            self.dialog = Some(Dialog::Picture(PictureForm::opening(name, ticket)));
+        }
+    }
+
     /// Starts a transfer with a file that someone chose on this computer.
     pub fn transfer(&mut self, remote: Remote, local: &Path) -> Option<Order> {
         let ticket = self.ticket();
@@ -242,6 +256,11 @@ impl Browser {
 
     /// Takes in what came of an order.
     pub fn receive(&mut self, ticket: Ticket, answer: Answer, messages: &mut VecDeque<Notice>) {
+        if let Some(Dialog::Picture(picture)) = &mut self.dialog
+            && picture.waits_for() == Some(ticket)
+        {
+            return picture.arrived(answer);
+        }
         if self.visit.as_ref().is_some_and(|(visit, _)| *visit == ticket) {
             return self.arrive(answer);
         }
@@ -294,6 +313,14 @@ impl Browser {
             // Whoever has started something else no longer waits for it.
             Answer::Read(preview) if self.dialog.is_none() => {
                 self.dialog = Some(Dialog::Text(TextForm::new(preview)));
+            }
+            Answer::Picture(file) if self.dialog.is_none() => {
+                let name = match &work {
+                    Work::Open(path) => path.name().map(|name| name.to_string()),
+                    _ => None,
+                };
+                let form = PictureForm::new(name.unwrap_or_default(), file);
+                self.dialog = Some(Dialog::Picture(form));
             }
             Answer::Failed(reason) => self.problem = Some((reason, work)),
             _ => {}
@@ -353,11 +380,16 @@ impl Browser {
         }
     }
 
-    /// Goes where someone wants to go, or to the start.
-    fn set_out(&mut self, scene: &mut Scene, tab: &Tab) {
+    /// From now on, every ticket is for the connection that this tab has now.
+    fn belong_to(&mut self, tab: &Tab) {
         if self.connection.replace(tab.connection) != Some(tab.connection) {
             self.route = Some(Server::route(tab));
         }
+    }
+
+    /// Goes where someone wants to go, or to the start.
+    fn set_out(&mut self, scene: &mut Scene, tab: &Tab) {
+        self.belong_to(tab);
         let is_new = self.listing.is_none() && self.visit.is_none() && self.problem.is_none();
         let next = self.next.take().or_else(|| is_new.then_some(Work::List(None)));
         if let Some(work) = next {
@@ -771,7 +803,14 @@ impl Browser {
         let Some(mut dialog) = self.dialog.take() else { return };
         match dialog.show(ctx, tab.id) {
             Wish::Stay => self.dialog = Some(dialog),
-            Wish::Close => {}
+            Wish::Close => {
+                if let Dialog::Picture(picture) = &dialog
+                    && let Some(ticket) = picture.waits_for()
+                {
+                    let stop = Message::Files(Order::Stop(ticket));
+                    scene.actions.push(Action::Send(tab.connection, stop));
+                }
+            }
             Wish::Change(work, name) => {
                 let ticket = self.start(scene, tab, work);
                 self.changes.insert(ticket, name);

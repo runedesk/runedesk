@@ -39,7 +39,11 @@ OutputBaseFilename={#Slug}-v{#Version}-x86_64-pc-windows-msvc-setup
 Name: desktop; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
-Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\*"; Excludes: "conpty.dll,OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
+; These stay if they are the same version. A console can end a moment after RuneDesk, and
+; nothing can replace it until then.
+Source: "{#Files}\conpty.dll"; DestDir: "{app}"
+Source: "{#Files}\OpenConsole.exe"; DestDir: "{app}"
 ; Tells RuneDesk that this program can replace it.
 Source: "{#Slug}-installer.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; A preview that updates itself starts the program again under the name that it had. RuneDesk

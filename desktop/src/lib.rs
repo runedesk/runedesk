@@ -12,6 +12,7 @@ pub mod librarian;
 mod local;
 pub mod metrics;
 pub mod model;
+pub mod picture;
 pub mod platform;
 pub mod probe;
 pub mod rdp;

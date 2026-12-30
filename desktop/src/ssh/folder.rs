@@ -16,7 +16,7 @@ use tokio::time::{sleep, timeout};
 
 use super::handler::Handler;
 use super::tunnel::Sending;
-use super::{beside, describe};
+use super::{READY_WITHIN, beside, describe};
 use crate::attempt::{Report, announce};
 use crate::files::{Answer as Outcome, RemotePath, Ticket};
 use crate::runtime::Progress;
@@ -42,6 +42,8 @@ const ANSWER_LIMIT: usize = 64 * 1024;
 /// while it waits, and has the terminal collect whole lines again as soon as it does
 /// anything else.
 ///
+/// With `program` in the line, the folder is the one of whatever has the keyboard.
+///
 /// The shell is the process with a terminal that the same server process started
 /// as this one, or as one of those before this one. If other shells run inside
 /// it, the one that has the keyboard counts. A program that has it may well go to
@@ -66,13 +68,14 @@ const SCRIPT: &str = concat!(
     "printf \"\\001\"; ",
     "if [ \"$l\" ] && { read -r s < /proc/$l/stat; } 2>/dev/null; then ",
     "set -- ${s##*) }; f=$6; n=; { read -r n < /proc/$f/comm; } 2>/dev/null; ",
+    "if [ \"$q\" != program ]; then ",
     "[ \"$f$q\" = \"$l\" ] || case $n in ",
     "sh|ash|bash|dash|zsh|fish|ksh|ksh93|mksh|csh|tcsh|nu|pwsh|xonsh|elvish) ;; *) f=-;; esac; ",
     "if [ \"$q\" ]; then ",
     "case $({ stty -a < /proc/$f/fd/0; } 2>/dev/null) in *-icanon*) ;; *) f=-;; esac; ",
     // A script is an argument that is no option.
     "a=$({ tr \"\\000\" \" \" < /proc/$f/cmdline; } 2>/dev/null); ",
-    "case \" ${a#* }\" in *\\ [!\\ -]*) f=-;; esac; fi; ",
+    "case \" ${a#* }\" in *\\ [!\\ -]*) f=-;; esac; fi; fi; ",
     "cd -P /proc/$f/cwd 2>/dev/null && pwd -P; ",
     // Nobody could unmount or remove the folder while this is in it.
     "cd /; ",
@@ -210,6 +213,27 @@ async fn look_after(
             () = output => {}
             Ok(()) = wishes.changed() => wish = wishes.borrow_and_update().clone(),
         }
+    }
+}
+
+/// Opens a channel to ask for the folder of a program. `None` if the server does not.
+pub async fn beside_program(connection: &Handle<Handler>) -> Option<Channel<Msg>> {
+    timeout(READY_WITHIN, connection.channel_open_session()).await.ok()?.ok()
+}
+
+/// The folder of the program that has the keyboard in the terminal, if the server knows it.
+pub async fn of_program(channel: Channel<Msg>) -> Option<RemotePath> {
+    let (channel, question) = channel.split();
+    let question = Sending::new(question);
+    let mut answers = Answers { channel, unread: Vec::new() };
+    let asked = async {
+        question.exec(true, format!("sh -c '{SCRIPT}'")).await.ok()?;
+        question.data_bytes(b"program\n".as_slice()).await.ok()?;
+        answers.next().await.ok()
+    };
+    match timeout(PATIENCE, asked).await {
+        Ok(Some(Answer::Folder(folder))) => Some(folder),
+        _ => None,
     }
 }
 

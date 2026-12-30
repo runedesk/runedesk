@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use runedesk::terminal::{
-    GridSize, Mark, SCROLLBACK, Screen, Select, Spot, TermMode, Terminal, Underline,
+    GridSize, LinkKind, Mark, SCROLLBACK, Screen, Select, Spot, TermMode, Terminal, Underline,
 };
 
 const SIZE: GridSize = GridSize { columns: 40, lines: 6 };
@@ -414,6 +414,29 @@ fn only_web_addresses_are_links() {
     // The text shows one address and the program attached another. The attached
     // one counts, and it is not a web address.
     assert_eq!(url(3, 8), None);
+}
+
+#[test]
+fn the_path_of_a_picture_is_a_link_too() {
+    let mut terminal = terminal();
+    let columns = usize::from(SIZE.columns);
+    terminal.feed(b"(p 1.png) https://a.example/b.png\r\n");
+    let long = format!("/srv/{}/a.png", "x".repeat(columns));
+    terminal.feed(format!("{long}\r\n").as_bytes());
+    terminal.feed(b"\x1b]8;;file://build/srv/a%20b.png\x1b\\Image 1\x1b]8;;\x1b\\ ");
+    terminal.feed(b"\x1b]8;;file:///srv/a.txt\x1b\\c.png\x1b]8;;\x1b\\ notes.txt");
+    let found = |line, column| {
+        let link = terminal.link_at(column, line)?;
+        Some((link.kind, link.url, link.is_plain))
+    };
+    let picture = |path: &str, is_plain| Some((LinkKind::Picture, path.to_owned(), is_plain));
+    assert_eq!(found(0, 1), None, "nobody can tell that this belongs to it");
+    assert_eq!(found(0, 4), picture("1.png", true));
+    let web = (LinkKind::Web, "https://a.example/b.png".to_owned(), true);
+    assert_eq!(found(0, 20), Some(web));
+    assert_eq!((found(1, 3), found(2, 3)), (picture(&long, true), picture(&long, true)));
+    assert_eq!(found(3, 1), picture("/srv/a b.png", false), "the program says where it is");
+    assert_eq!((found(3, 9), found(3, 16)), (None, None));
 }
 
 /// As programs do that draw the whole window, such as the sign-in of many tools.

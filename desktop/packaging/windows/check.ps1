@@ -58,6 +58,10 @@ Confirm-That (Test-Path (Join-Path $app "$name-installer.txt")) 'it knows where 
 Confirm-That ((Get-Item $program).VersionInfo.ProductName -eq 'RuneDesk') 'it has its details'
 $imports = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($program))
 Confirm-That (-not $imports.Contains('VCRUNTIME140')) 'it needs no runtime from Microsoft'
+foreach ($file in 'conpty.dll', 'OpenConsole.exe') {
+    $signature = Get-AuthenticodeSignature (Join-Path $app $file)
+    Confirm-That ($signature.Status -eq 'Valid') "it has $file from Microsoft"
+}
 
 Copy-Item (Join-Path $Mesa '*.dll') $app
 # Mesa would try Direct3D first, which has nothing to draw with here either.

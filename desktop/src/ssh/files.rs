@@ -10,10 +10,11 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::READY_WITHIN;
+use super::folder;
 use super::handler::Handler;
 use super::sftp::Sftp;
 use crate::attempt::Report;
-use crate::files::{Answer, Order, Ticket};
+use crate::files::{Answer, Order, RemotePath, Ticket, Work};
 use crate::runtime::Progress;
 
 /// Works until no more orders can come and everything is cleaned up. The first
@@ -45,7 +46,20 @@ pub async fn serve(
                     let (stop, stopped) = oneshot::channel();
                     stops.insert(ticket, stop);
                     let report = report.clone();
+                    let beside_program = match &work {
+                        Work::Look { path, .. } if !RemotePath::is_whole(path) => {
+                            folder::beside_program(connection).await
+                        }
+                        _ => None,
+                    };
                     working.spawn(async move {
+                        let work = match (work, beside_program) {
+                            (Work::Look { path, folder }, Some(channel)) => {
+                                let of_program = folder::of_program(channel).await;
+                                Work::Look { path, folder: of_program.or(folder) }
+                            }
+                            (work, _) => work,
+                        };
                         let say = |answer| report(Progress::Files(ticket, answer));
                         let mut broken = None;
                         let answer = sftp.perform(work, stopped, &say).await;

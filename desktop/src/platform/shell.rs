@@ -35,7 +35,17 @@ pub fn command(program: Option<&str>) -> Option<Shell> {
 
 /// What the programs in it need to know. A shell adds the rest.
 pub fn environment() -> HashMap<String, String> {
-    let mut variables = vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
+    let mut variables = vec![
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        // RuneDesk may have been started in another terminal, which it is not.
+        ("TERM_PROGRAM", "RuneDesk"),
+        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+    ];
+    if passes_pictures() {
+        // Codex and others do not ask whether a terminal shows pictures. They go by this.
+        variables.push(("KITTY_WINDOW_ID", "1"));
+    }
     // Only a terminal that the Dock starts has to say so on a Mac. Programs would not write
     // letters outside of ASCII otherwise.
     let is_known = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| var_os(name).is_some());
@@ -43,6 +53,19 @@ pub fn environment() -> HashMap<String, String> {
         variables.push(("LC_CTYPE", "UTF-8"));
     }
     variables.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect()
+}
+
+/// Whether what programs say about pictures gets here. The console that comes with Windows
+/// leaves it out, but not the newer one that is beside the program in our packages.
+#[cfg(windows)]
+fn passes_pictures() -> bool {
+    let program = std::env::current_exe().unwrap_or_default();
+    ["conpty.dll", "OpenConsole.exe"].iter().all(|file| program.with_file_name(file).is_file())
+}
+
+#[cfg(not(windows))]
+fn passes_pictures() -> bool {
+    true
 }
 
 /// PowerShell 7 if it is there, and the one that comes with Windows if not.
