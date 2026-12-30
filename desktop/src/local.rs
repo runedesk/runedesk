@@ -21,7 +21,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 
 use crate::attempt::{ANSWERS_WAITING, Report, announce};
-use crate::files::{Answer, Order, Ticket, Work};
+use crate::files::{Answer, Order, RemotePath, Ticket, Work};
 use crate::platform::shell;
 use crate::runtime::{Connect, Input, Progress};
 use crate::terminal::{GridSize, SharedTerminal};
@@ -149,7 +149,7 @@ fn serve(
         let place = chosen.map(|name| format!(" in “{name}”")).unwrap_or_default();
         Some(Progress::Failed(format!("Could not start {program}{place}: {reason}")))
     };
-    let (size, cell) = sizes(&terminal);
+    let sizes = sizes_of(&terminal);
     let start = match start_in(chosen, home) {
         Ok(folder) => folder,
         Err(reason) => return failed(reason),
@@ -160,13 +160,13 @@ fn serve(
         env: shell::environment(),
         ..Options::default()
     };
-    let pty = match tty::new(&options, window_size(size, cell), 0) {
+    let pty = match tty::new(&options, window_size(sizes), 0) {
         Ok(pty) => pty,
         Err(error) => return failed(error.to_string()),
     };
     report(Progress::Opened);
     let places = pictures::Places { shell: id(&pty), start, home: home.map(Path::to_owned) };
-    let mut shell = Shell { pty, terminal, report, size, unread: Vec::new(), places };
+    let mut shell = Shell { pty, terminal, report, sizes, unread: Vec::new(), places };
     match shell.run(poller, orders) {
         Ok(End::Closed) => None,
         Ok(End::Finished) => Some(Progress::Ended(None)),
@@ -175,12 +175,13 @@ fn serve(
 }
 
 /// Of the grid, and of one cell in pixels.
-fn sizes(terminal: &SharedTerminal) -> (GridSize, (u16, u16)) {
+fn sizes_of(terminal: &SharedTerminal) -> (GridSize, (u16, u16)) {
     let terminal = terminal.lock();
     (terminal.size(), terminal.cell())
 }
 
-fn window_size(GridSize { columns, lines }: GridSize, cell: (u16, u16)) -> WindowSize {
+fn window_size((grid, cell): (GridSize, (u16, u16))) -> WindowSize {
+    let GridSize { columns, lines } = grid;
     WindowSize { num_lines: lines, num_cols: columns, cell_width: cell.0, cell_height: cell.1 }
 }
 
@@ -203,7 +204,8 @@ struct Shell {
     pty: Pty,
     terminal: SharedTerminal,
     report: Report,
-    size: GridSize,
+    /// Of the grid and of one cell.
+    sizes: (GridSize, (u16, u16)),
     /// What was typed and the shell has not taken yet.
     unread: Vec<u8>,
     places: pictures::Places,
@@ -274,14 +276,14 @@ impl Shell {
                 self.unread.extend(bytes);
             }
             Input::Resized => {
-                let (size, cell) = sizes(&self.terminal);
-                if size != self.size {
-                    self.size = size;
-                    self.pty.on_resize(window_size(size, cell));
+                let sizes = sizes_of(&self.terminal);
+                if sizes != self.sizes {
+                    self.sizes = sizes;
+                    self.pty.on_resize(window_size(sizes));
                 }
             }
-            Input::Files(Order::Start(ticket, Work::Look { path, .. })) => {
-                self.look(ticket, path);
+            Input::Files(Order::Start(ticket, Work::Look { path, folder })) => {
+                self.look(ticket, path, folder);
             }
             // There is no server that could ask or offer anything.
             _ => {}
@@ -289,10 +291,10 @@ impl Shell {
     }
 
     /// Reads a picture. The shell does not wait for a slow drive.
-    fn look(&self, ticket: Ticket, path: String) {
+    fn look(&self, ticket: Ticket, path: String, folder: Option<RemotePath>) {
         let (places, report) = (self.places.clone(), self.report.clone());
         thread::spawn(move || {
-            let answer = places.read(&path).map_or_else(Answer::Failed, Answer::Picture);
+            let answer = places.read(&path, folder).map_or_else(Answer::Failed, Answer::Picture);
             report(Progress::Files(ticket, answer));
         });
     }

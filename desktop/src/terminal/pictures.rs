@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::{Cell, Hyperlink};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::Handler;
 use egui::{ColorImage, Pos2, Rect, Vec2, pos2, vec2};
 use image::{DynamicImage, RgbImage, RgbaImage};
@@ -37,6 +37,9 @@ const MARK: &str = "runedesk-picture:";
 pub struct Picture {
     /// No other picture of this terminal has or had it.
     pub number: u64,
+    /// The number of the first one that this and the ones before it took the place of. A
+    /// program that shows something live sends one after the other.
+    pub series: u64,
     /// In pixels.
     size: [u32; 2],
     format: Format,
@@ -67,7 +70,7 @@ impl Picture {
             Format::Rgb | Format::Rgba => Some(command.size),
         };
         let size = size.ok_or("EBADPNG:not a PNG file")?;
-        let picture = Self { number, size, format, is_compressed, data };
+        let picture = Self { number, series: number, size, format, is_compressed, data };
         match picture.pixels() {
             0 => Err("EINVAL:no width or height"),
             bytes if bytes > picture::LARGEST => Err("EFBIG:too many pixels"),
@@ -231,16 +234,19 @@ impl Pictures {
         }
         self.count += 1;
         let number = self.count;
-        let picture = Arc::new(Picture::new(number, command, data)?);
+        let mut picture = Picture::new(number, command, data)?;
         if command.image != 0 {
-            let same = self.named(command.image).map(|(number, _)| number);
-            same.into_iter().for_each(|same| self.forget(same));
+            if let Some((same, stored)) = self.named(command.image) {
+                picture.series = stored.picture.series;
+                self.forget(same);
+            }
         } else if command.number != 0 {
             // The program hears which name it got.
             let mut free = (1..).map(|below| u32::MAX - below);
             command.image = free.find(|name| self.named(*name).is_none()).unwrap_or_default();
         }
         let (image, name) = (command.image, command.number);
+        let picture = Arc::new(picture);
         self.stored.insert(number, Stored { picture, image, number: name });
         self.make_room();
         Ok(number)
@@ -341,6 +347,7 @@ impl Pictures {
         if self.placements.is_empty() {
             return slices;
         }
+        let mut wrapped = wrapped_before(term, Line(-(offset as i32)));
         for line in 0..term.screen_lines() {
             let row = &term.grid()[Line(line as i32 - offset as i32)];
             let mut before = None;
@@ -360,7 +367,7 @@ impl Pictures {
                             link = Some((now.clone(), Mark::read(&now)));
                         }
                         let mark = link.as_ref()?.1.as_ref()?;
-                        let at = column.checked_sub(mark.start)?;
+                        let at = (wrapped + column).checked_sub(mark.start)?;
                         Some((mark.placement, [at.try_into().ok()?, mark.row]))
                     }),
                 };
@@ -389,8 +396,35 @@ impl Pictures {
                     is_below_text: placement.is_below_text,
                 });
             }
+            wrapped = wrapped_after(row, wrapped);
         }
         slices
+    }
+
+    /// Shows what the edge of the pane cut off when it was at `edge`. The emulator does not
+    /// keep empty cells beyond it.
+    pub fn widen<T>(&self, term: &mut Term<T>, edge: usize) {
+        if self.placements.is_empty() || term.columns() <= edge {
+            return;
+        }
+        let columns = term.columns();
+        let mut wrapped = 0;
+        for line in (term.topmost_line().0..=term.bottommost_line().0).map(Line) {
+            let row = &mut term.grid_mut()[line];
+            let last = row[Column(edge - 1)].clone();
+            let mark = last.hyperlink().and_then(|link| Mark::read(&link));
+            let end = mark.and_then(|mark| {
+                let placement = self.placements.get(&mark.placement)?;
+                (mark.start + usize::from(placement.columns)).checked_sub(wrapped)
+            });
+            for column in (edge..end.unwrap_or_default().min(columns)).map(Column) {
+                if row[column] != Cell::default() {
+                    break;
+                }
+                row[column].extra.clone_from(&last.extra);
+            }
+            wrapped = wrapped_after(row, wrapped);
+        }
     }
 
     fn of_placeholder(&self, at: &Placeholder) -> Option<u64> {
@@ -471,8 +505,23 @@ fn share(at: Pos2, whole: Vec2) -> Pos2 {
 struct Mark {
     placement: u64,
     row: u16,
-    /// The column on the screen where the picture starts.
+    /// How many cells of the same line are before the picture, also in the rows above if the
+    /// line is wrapped. A pane with another width does not change that.
     start: usize,
+}
+
+/// How many cells of a line are in the rows above this one.
+fn wrapped_before<T>(term: &Term<T>, line: Line) -> usize {
+    let last = term.last_column();
+    let above = (term.topmost_line().0..line.0).rev();
+    let is_wrapped = |line: &i32| term.grid()[Line(*line)][last].flags.contains(Flags::WRAPLINE);
+    above.take_while(is_wrapped).count() * term.columns()
+}
+
+/// The same for the row below this one, which has `before` above it.
+fn wrapped_after(row: &Row<Cell>, before: usize) -> usize {
+    let is_wrapped = row.last().is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
+    if is_wrapped { before + row.len() } else { 0 }
 }
 
 impl Mark {
@@ -501,9 +550,11 @@ fn attach<T: EventListener>(
 ) {
     let Point { mut line, column: Column(start) } = term.grid().cursor.point;
     let end = (start + usize::from(placement.columns)).min(term.columns());
+    let mut wrapped = wrapped_before(term, line);
     for row in 0..placement.rows {
         let mut marked = Cell::default();
-        marked.set_hyperlink(Some(Mark { placement: number, row, start }.link()));
+        let mark = Mark { placement: number, row, start: wrapped + start };
+        marked.set_hyperlink(Some(mark.link()));
         for column in start..end {
             // All cells of the row share this memory.
             term.grid_mut()[line][Column(column)].extra.clone_from(&marked.extra);
@@ -511,6 +562,7 @@ fn attach<T: EventListener>(
         if row + 1 == placement.rows {
             break;
         }
+        wrapped = wrapped_after(&term.grid()[line], wrapped);
         if keeps_cursor {
             line += 1;
             if line > term.bottommost_line() {
@@ -602,6 +654,41 @@ mod tests {
         // More of them than there are lines.
         send(&mut terminal, "a=p,i=1,c=1,r=4000000000", b"");
         assert_eq!(seen(&mut terminal).len(), 3);
+    }
+
+    #[test]
+    fn a_picture_is_whole_again_once_there_is_room_for_it() {
+        let mut terminal = terminal(20, 6);
+        let resize = |terminal: &mut Terminal, columns| {
+            terminal.resize(GridSize { columns, lines: 6 }, (10, 20));
+            // The lines that it needs more push the first ones up.
+            terminal.scroll(100);
+            seen(terminal)
+        };
+        send(&mut terminal, "a=T,f=100,i=7,c=8,r=2", &png(10, 10));
+        terminal.feed(b" after\r\nnext");
+        let whole = [(0, 0, 8, [0, 0]), (1, 0, 8, [0, 1])];
+        assert_eq!(seen(&mut terminal), whole);
+        // The last row has text behind the picture, so the rest of it goes to the next line.
+        let narrow = [(0, 0, 5, [0, 0]), (1, 0, 5, [0, 1]), (2, 0, 3, [5, 1])];
+        assert_eq!(resize(&mut terminal, 5), narrow);
+        assert_eq!(resize(&mut terminal, 7)[..2], [(0, 0, 7, [0, 0]), (1, 0, 7, [0, 1])]);
+        assert_eq!(resize(&mut terminal, 20), whole);
+        assert_eq!(terminal.screen().text(), "\n         after\nnext");
+        // What was written over a part of it stays.
+        terminal.feed(b"\x1b[1;6Hx");
+        resize(&mut terminal, 6);
+        assert_eq!(resize(&mut terminal, 20)[0], (0, 0, 5, [0, 0]));
+    }
+
+    #[test]
+    fn a_picture_in_a_wrapped_line_starts_where_the_cursor_was() {
+        let mut terminal = terminal(5, 6);
+        terminal.feed(b"1234567");
+        send(&mut terminal, "a=T,f=100,i=7,c=2,r=1", &png(10, 10));
+        assert_eq!(seen(&mut terminal), [(1, 2, 2, [0, 0])]);
+        terminal.resize(GridSize { columns: 20, lines: 6 }, (10, 20));
+        assert_eq!(seen(&mut terminal), [(0, 7, 2, [0, 0])]);
     }
 
     #[test]

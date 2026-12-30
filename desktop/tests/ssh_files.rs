@@ -515,6 +515,24 @@ fn without_the_folder_of_the_program_the_one_of_the_shell_or_the_home_counts() {
 }
 
 #[test]
+fn a_whole_path_of_a_windows_server_is_read_the_way_its_sftp_wants_it() {
+    let (server, client, attempt) = with_shell(Options::default());
+    for (path, node) in [
+        ("/C:", Node::Folder),
+        ("/C:/My out", Node::Folder),
+        ("/C:/My out/a.png", Node::File(b"a".to_vec())),
+    ] {
+        server.disk.lock().unwrap().put(path, node);
+    }
+    let mut screen = Screen::of(&client, &attempt);
+    for path in [r"C:\My out\a.png", "C:/My out/a.png"] {
+        let found = Answer::Picture(Contents(b"a".to_vec()));
+        assert_eq!(screen.do_it(look(path, Some("/srv/www"))), found, "{path}");
+    }
+    assert_eq!(server.seen.lock().unwrap().asked, [0; 0], "no folder matters");
+}
+
+#[test]
 fn only_a_file_of_a_sensible_size_is_a_picture() {
     let (server, client, attempt) = files_only(Options::default());
     let disk = || server.disk.lock().unwrap();

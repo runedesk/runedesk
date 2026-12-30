@@ -189,6 +189,8 @@ pub struct Seen {
     pub shells: Vec<String>,
     /// Each size a terminal had, the first one included.
     pub sizes: Vec<(u32, u32)>,
+    /// The same in pixels.
+    pub pixels: Vec<(u32, u32)>,
     pub terminals: Vec<String>,
     /// Each command it was asked to run.
     pub commands: Vec<String>,
@@ -717,8 +719,8 @@ impl server::Handler for Connection {
         terminal: &str,
         columns: u32,
         lines: u32,
-        _: u32,
-        _: u32,
+        width: u32,
+        height: u32,
         _: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
@@ -728,6 +730,7 @@ impl server::Handler for Connection {
         let mut seen = self.seen.lock().unwrap();
         seen.terminals.push(terminal.to_owned());
         seen.sizes.push((columns, lines));
+        seen.pixels.push((width, height));
         session.channel_success(channel)
     }
 
@@ -804,11 +807,13 @@ impl server::Handler for Connection {
         _: ChannelId,
         columns: u32,
         lines: u32,
-        _: u32,
-        _: u32,
+        width: u32,
+        height: u32,
         _: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.seen.lock().unwrap().sizes.push((columns, lines));
+        let mut seen = self.seen.lock().unwrap();
+        seen.sizes.push((columns, lines));
+        seen.pixels.push((width, height));
         Ok(())
     }
 }

@@ -385,7 +385,7 @@ impl Attempt {
         let mut room = shell.room;
         let mut follow_size = || {
             let now = Room::of(&terminal);
-            if now.grid != room.grid {
+            if now != room {
                 room = now;
                 push(Outgoing::Room(now));
             }
@@ -526,7 +526,7 @@ enum Outgoing {
 }
 
 /// The size of a terminal. Programs that show pictures need it in pixels too.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Room {
     grid: GridSize,
     pixels: [u32; 2],

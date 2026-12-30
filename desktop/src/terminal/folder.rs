@@ -85,6 +85,14 @@ impl Listener {
         }
     }
 
+    /// The folder, also while nobody has asked the server.
+    pub fn folder(&self) -> Option<RemotePath> {
+        match &self.lookup {
+            Lookup::Found(folder) => Some(folder.clone()),
+            _ => self.heard.folder.clone(),
+        }
+    }
+
     pub fn is_looked_up(&self) -> bool {
         matches!(self.lookup, Lookup::Found(_))
     }
@@ -138,6 +146,12 @@ fn read(address: &[u8]) -> Option<(Vec<u8>, RemotePath)> {
     (!path.contains(&0)).then(|| (host.to_ascii_lowercase(), RemotePath::new(path)))
 }
 
+/// The folder in the usual prompt of PowerShell. It does not tell the system where it goes.
+pub fn in_prompt(shown: &str) -> Option<RemotePath> {
+    let (folder, _) = shown.strip_prefix("PS ")?.split_once('>')?;
+    RemotePath::on_drive(folder)
+}
+
 /// Replaces each `%` and the two digits after it with the byte they stand for.
 pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
     let digit = |digit: u8| char::from(digit).to_digit(16);
@@ -186,6 +200,31 @@ mod tests {
                 listener.listen(right);
                 assert_eq!(folder(&listener).as_deref(), Some("/srv/a b;;c/ä"), "cut at {cut}");
             }
+        }
+    }
+
+    #[test]
+    fn a_report_counts_before_the_server_was_asked() {
+        let mut listener = Listener::default();
+        assert_eq!(listener.folder(), None);
+        listener.listen(b"\x1b]7;file://web/srv\x07");
+        assert_eq!(
+            (listener.place(), listener.folder()),
+            (Place::Pending, Some(RemotePath::new("/srv")))
+        );
+        listener.set_lookup(Lookup::Found(RemotePath::new("/etc")));
+        assert_eq!(listener.folder(), Some(RemotePath::new("/etc")));
+    }
+
+    #[test]
+    fn the_prompt_of_powershell_names_its_folder() {
+        let mut terminal = Terminal::new(GridSize::DEFAULT);
+        terminal.feed(b"PS C:\\> cd 'D:\\My work'\r\nPS D:\\My work> ");
+        assert_eq!(terminal.folder(), Some(RemotePath::new("/D:/My work")));
+        terminal.feed(b"python plot.py\r\nSaved plot.png\r\n");
+        assert_eq!(terminal.folder(), None, "a program runs");
+        for other in ["PS HKLM:\\>", "PS C:\\", "C:\\>", "PS >", "PS \\\\evil\\share>"] {
+            assert_eq!(in_prompt(other), None, "{other}");
         }
     }
 

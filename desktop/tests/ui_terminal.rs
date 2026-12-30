@@ -1937,7 +1937,14 @@ fn a_click_on_the_path_of_a_picture_shows_it() {
     desktop.type_text("y");
     assert_eq!(desktop.typed(&connect), "y", "the terminal has the keyboard again");
 
-    // Whoever does not wait for it does not get it later. The shell may tell where it is.
+    // The shell says where it is, and nobody has asked the server.
+    desktop.print(&connect, "\x1b7\x1b]7;file://web-a/data\x07\x1b8");
+    connect.terminal.lock().accept_place();
+    look(&mut desktop, Some("/data"));
+    desktop.click("Close");
+    assert!(order(&desktop, &connect).is_some());
+
+    // Whoever does not wait for it does not get it later. The server knows better.
     connect.terminal.lock().set_lookup(Lookup::Found(RemotePath::new("/srv")));
     let ticket = look(&mut desktop, Some("/srv"));
     desktop.click("Close");
@@ -1998,6 +2005,46 @@ fn a_picture_that_a_program_sends_is_painted_on_its_cells() {
     }
     desktop.print(&connect, "\x1b[2J");
     assert!(desktop.painted_pictures().is_empty());
+}
+
+#[test]
+fn a_picture_stays_until_the_one_that_replaces_it_is_ready() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    let mut show = |size: u32| {
+        let file = BASE64_STANDARD.encode(harness::png(size, size));
+        let text = format!("\x1b[H\x1b_Ga=T,f=100,i=1,c=4,r=2,q=2,C=1;{file}\x1b\\");
+        desktop.print(&connect, &text);
+        desktop.painted_pictures().len()
+    };
+    until_painted(|| show(40));
+    // It takes a moment to read the next one.
+    for size in [600, 601, 602, 603] {
+        assert_eq!(show(size), 2, "{size}");
+    }
+}
+
+/// Repeats something until it shows a picture.
+fn until_painted(mut show: impl FnMut() -> usize) {
+    let started = std::time::Instant::now();
+    while show() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(20), "it is not painted");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn programs_hear_of_another_size_of_the_cells() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    resizes(&desktop, &connect);
+    let size = connect.terminal.lock().size();
+    // As if the window had been on a screen with a smaller scale.
+    connect.terminal.lock().resize(size, (4, 8));
+    desktop.window.run_ok();
+    assert_eq!(resizes(&desktop, &connect), 1);
+    desktop.window.run_ok();
+    assert_eq!(resizes(&desktop, &connect), 0);
 }
 
 #[test]

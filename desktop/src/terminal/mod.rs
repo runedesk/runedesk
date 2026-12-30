@@ -29,6 +29,7 @@ use alacritty_terminal::term::{Config, Osc52, Term, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, StdSyncHandler};
 use parking_lot::Mutex;
 
+use crate::files::RemotePath;
 pub use alacritty_terminal::term::TermMode;
 pub use colors::{BACKGROUND, CURSOR, FOREGROUND, Rgb};
 use command_line::CommandLine;
@@ -235,6 +236,11 @@ impl Terminal {
         self.listener.place()
     }
 
+    /// The folder of the shell, from whatever tells it now.
+    pub fn folder(&self) -> Option<RemotePath> {
+        self.listener.folder().or_else(|| folder::in_prompt(&self.before_cursor()))
+    }
+
     /// Notes what the server knows about that. Returns whether it is news.
     pub fn set_lookup(&mut self, lookup: Lookup) -> bool {
         self.listener.set_lookup(lookup)
@@ -376,15 +382,22 @@ impl Terminal {
     }
 
     /// Fits the grid to its pane. A pane too small for any grid changes nothing.
+    /// Returns whether programs should hear of it. They also want to know when only the cells
+    /// changed.
     pub fn resize(&mut self, size: GridSize, cell: (u16, u16)) -> bool {
-        self.cell = cell;
         let smallest = GridSize::SMALLEST;
-        if size == self.size || size.columns < smallest.columns || size.lines < smallest.lines {
+        if size.columns < smallest.columns || size.lines < smallest.lines {
             return false;
         }
+        let has_new_cells = std::mem::replace(&mut self.cell, cell) != cell;
+        if size == self.size {
+            return has_new_cells;
+        }
+        let edge = usize::from(self.size.columns);
         self.size = size;
         self.term.resize(size);
         self.trim_scrollback();
+        self.pictures.widen(&mut self.term, edge);
         if let Some(search) = &mut self.search {
             // Its place in the old grid means nothing in the new one.
             search.current = None;

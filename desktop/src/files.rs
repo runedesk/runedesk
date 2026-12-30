@@ -73,7 +73,16 @@ impl RemotePath {
 
     /// Whether what someone wrote leads to the same place from every folder.
     pub fn is_whole(typed: &str) -> bool {
-        typed.starts_with('/') || typed == "~" || typed.starts_with("~/")
+        let is_on_drive = Self::on_drive(typed).is_some();
+        typed.starts_with('/') || typed == "~" || typed.starts_with("~/") || is_on_drive
+    }
+
+    /// Where a path like `C:\out` leads. The SFTP server of Windows calls that `/C:/out`.
+    /// `None` for all others.
+    pub fn on_drive(typed: &str) -> Option<Self> {
+        let [drive, b':', b'/' | b'\\', ..] = typed.as_bytes() else { return None };
+        let path = || Self::new(format!("/{}", typed.replace('\\', "/")));
+        drive.is_ascii_alphabetic().then(path)
     }
 
     /// Where `typed` leads from this folder. `~` stands for `home`.
@@ -83,7 +92,7 @@ impl RemotePath {
             Some("") => home.clone(),
             Some(rest) if rest.starts_with('/') => home.append(rest.trim_matches('/').as_bytes()),
             _ if typed.starts_with('/') => Self::new(typed),
-            _ => self.append(typed.as_bytes()),
+            _ => Self::on_drive(typed).unwrap_or_else(|| self.append(typed.as_bytes())),
         }
     }
 }
@@ -395,6 +404,9 @@ mod tests {
         assert_eq!(resolve("~/"), "/home/dev/");
         assert_eq!(resolve("~/notes/"), "/home/dev/notes");
         assert_eq!(resolve("~backup"), "/srv/~backup", "a file can have this name");
+        assert_eq!(resolve(r"C:\My out\a.png"), "/C:/My out/a.png", "as SFTP on Windows wants it");
+        assert_eq!(resolve("c:/"), "/c:/");
+        assert_eq!(resolve("c:a"), "/srv/c:a");
         assert_eq!(path("/").resolve("etc", &path("/")).to_string(), "/etc");
     }
 

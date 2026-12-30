@@ -84,9 +84,22 @@ fn unquoted(text: &str, end: usize) -> usize {
         // `C:\My pictures\new\a.png`, of which this is only the end.
         let text = &before[before.rfind(is_around).map_or(0, |found| after(text, found))..];
         let whole = text.rfind(':').filter(|colon| is_drive(&text[..*colon], &text[colon + 1..]));
-        return whole.map_or(start, |colon| end - text.len() + colon - 1);
+        let whole = whole.map(|colon| end - text.len() + colon - 1);
+        return whole.filter(|whole| is_one(&before[*whole..start], path)).unwrap_or(start);
     }
     start
+}
+
+/// Whether the words in front of the last part of a path belong to it. They do not in
+/// `C:\in\data.csv to out\a.png`.
+fn is_one(words: &str, last: &str) -> bool {
+    let slash = |text: &str| text.chars().find(|character| "/\\".contains(*character));
+    let is_file = |word: &str| {
+        let word = word.trim_end_matches(|character: char| !character.is_alphanumeric());
+        let end = word.rsplit_once('.').map_or("", |(_, end)| end);
+        end.starts_with(char::is_alphabetic) && end.chars().all(char::is_alphanumeric)
+    };
+    slash(words) == slash(last) && !words.split_whitespace().any(is_file)
 }
 
 /// The position behind a character.
@@ -131,6 +144,10 @@ mod tests {
             (r#"open "D:\My pictures\a^ b.png" now"#, r"D:\My pictures\a b.png"),
             (r"in D:\My pic^tures\new\a.png", r"D:\My pictures\new\a.png"),
             (r"in D:\My pictures\new\a^.png", r"D:\My pictures\new\a.png"),
+            (r"D:\My v1.2 pictures\a^.png", r"D:\My v1.2 pictures\a.png"),
+            (r"C:\in\data.csv to out\a^.png", r"out\a.png"),
+            (r"C:\in\b.png, out\a^.png", r"out\a.png"),
+            (r"C:\in to out/a^.png", "out/a.png"),
             ("file:///srv/a%20b^.png", "file:///srv/a%20b.png"),
             ("  report.tar.p^ng", "report.tar.png"),
         ] {

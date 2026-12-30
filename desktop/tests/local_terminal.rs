@@ -260,6 +260,30 @@ fn a_picture_is_read_from_where_the_shell_went() {
     assert!(matches!(look("other.png"), Answer::Failed(reason) if reason.contains("other.png")));
 }
 
+/// PowerShell does not tell the system where it goes, and its programs may have ended.
+#[cfg(windows)]
+#[test]
+fn a_picture_is_read_from_where_powershell_went() {
+    let mut client = Client::new();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("out")).unwrap();
+    std::fs::write(directory.path().join("out/plot.png"), "new").unwrap();
+    std::fs::write(directory.path().join("plot.png"), "old").unwrap();
+    let program = "powershell -NoLogo -NoProfile";
+    let mut attempt = start_in(&mut client, program, Some(directory.path()));
+    client.opened(&mut attempt);
+    attempt.terminal.lock().resize(GridSize { columns: 200, lines: 30 }, (8, 16));
+    client.send(&attempt, Input::Resized);
+    attempt.wait_for("PS ");
+    client.type_text(&attempt, "cd out\r");
+    attempt.wait_for(r"\out>");
+    let folder = attempt.terminal.lock().folder();
+    let work = Work::Look { path: "plot.png".to_owned(), folder };
+    client.send(&attempt, Input::Files(FileOrder::Start(Ticket(1), work)));
+    let found = Answer::Picture(Contents(b"new".to_vec()));
+    assert_eq!(client.next(&mut attempt), Progress::Files(Ticket(1), found));
+}
+
 /// The console that comes with Windows takes the picture out. Our packages have a newer one.
 #[cfg_attr(windows, ignore = "needs conpty.dll and OpenConsole.exe beside this program")]
 #[test]

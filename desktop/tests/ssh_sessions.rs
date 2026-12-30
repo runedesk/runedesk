@@ -881,6 +881,12 @@ fn the_shell_starts_at_the_size_of_its_pane_and_follows_it() {
     client.type_text(&attempt, "x");
     attempt.wait_for("$ x");
     assert_eq!(server.sizes(), [(90, 30), (132, 43)], "each size once");
+    // The window went to a screen with another scale.
+    let size = GridSize { columns: 132, lines: 43 };
+    assert!(attempt.terminal.lock().resize(size, (12, 24)));
+    client.send(&attempt, Input::Resized);
+    let pixels = [(720, 480), (1056, 688), (1584, 1032)];
+    until("programs hear of it", || (server.seen.lock().unwrap().pixels == pixels).then_some(()));
 }
 
 #[test]
