@@ -737,9 +737,9 @@ impl Pane {
         if let Some(text) = wanted.paste {
             self.paste(ui, scene, target, text);
         }
-        if let Some(path) = wanted.picture {
+        if let Some(link) = wanted.picture {
             let folder = terminal.lock().folder();
-            self.files.look(scene, tab, path, folder);
+            self.files.look(scene, tab, link, folder);
         }
         if wanted.drawer {
             return match tools.shown {

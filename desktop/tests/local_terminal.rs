@@ -245,7 +245,7 @@ fn a_picture_is_read_from_where_the_shell_went() {
     client.type_text(&attempt, commands::SUM);
     attempt.wait_for("40002");
     let mut look = |path: &str| {
-        let work = Work::Look { path: path.to_owned(), folder: None };
+        let work = Work::Look { path: path.to_owned(), or: vec![], folder: None };
         client.send(&attempt, Input::Files(FileOrder::Start(Ticket(1), work)));
         match client.next(&mut attempt) {
             Progress::Files(Ticket(1), answer) => answer,
@@ -278,7 +278,7 @@ fn a_picture_is_read_from_where_powershell_went() {
     client.type_text(&attempt, "cd out\r");
     attempt.wait_for(r"\out>");
     let folder = attempt.terminal.lock().folder();
-    let work = Work::Look { path: "plot.png".to_owned(), folder };
+    let work = Work::Look { path: "plot.png".to_owned(), or: vec![], folder };
     client.send(&attempt, Input::Files(FileOrder::Start(Ticket(1), work)));
     let found = Answer::Picture(Contents(b"new".to_vec()));
     assert_eq!(client.next(&mut attempt), Progress::Files(Ticket(1), found));
@@ -290,8 +290,8 @@ fn a_picture_is_read_from_where_powershell_went() {
 fn a_picture_gets_here_from_a_program() {
     let mut client = Client::new();
     let directory = tempfile::tempdir().unwrap();
-    // One red pixel, in two cells.
-    let picture = "before\r\n\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=1;/wAA\x1b\\ after\r\n";
+    // One red pixel, in two cells. It wants no answer, because nobody would read it.
+    let picture = "before\r\n\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=1,q=2;/wAA\x1b\\ after\r\n";
     std::fs::write(directory.path().join("marker.txt"), picture).unwrap();
     let mut attempt = start_in(&mut client, commands::READ, Some(directory.path()));
     client.opened(&mut attempt);

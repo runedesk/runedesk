@@ -1913,8 +1913,8 @@ fn a_click_on_the_path_of_a_picture_shows_it() {
     let at = pane.left_top() + vec2(12.0 + 12.5 * cell.x, 16.0);
     let look = |desktop: &mut Desktop, expected: Option<&str>| {
         desktop.click_at(at, 1);
-        desktop.window.run_ok();
-        let Some(Order::Start(ticket, Work::Look { path, folder })) = order(desktop, &connect)
+        desktop.rest();
+        let Some(Order::Start(ticket, Work::Look { path, folder, .. })) = order(desktop, &connect)
         else {
             panic!("it does not look for the picture");
         };
@@ -1966,10 +1966,46 @@ fn a_click_on_the_path_of_a_picture_shows_it() {
     }
 
     // Nothing can be read any more.
-    desktop.report(&connect, Progress::Ended(None));
     desktop.click_at(at, 1);
-    desktop.window.run_ok();
+    desktop.window.step();
+    desktop.report(&connect, Progress::Ended(None));
+    desktop.rest();
+    desktop.click_at(at, 1);
+    desktop.rest();
     assert_eq!(order(&desktop, &connect), None);
+}
+
+#[test]
+fn a_double_click_on_the_path_of_a_picture_selects_it() {
+    let mut desktop = Desktop::new(shared());
+    let connect = desktop.open("web-a");
+    desktop.print(&connect, "Saved to plot.png now");
+    let pane = desktop.window.get_by_role(egui::Role::Terminal).rect();
+    let cell = desktop.cell(&connect);
+    let at = |column: f32| pane.left_top() + vec2(12.0 + column * cell.x, 16.0);
+    desktop.window.hover_at(at(12.5));
+    desktop.window.run_ok();
+    desktop.click_at(at(12.5), 1);
+    desktop.window.step();
+    desktop.click_at(at(12.5), 1);
+    assert_eq!(desktop.copied().as_deref(), Some("plot.png"));
+    desktop.rest();
+    assert_eq!(order(&desktop, &connect), None);
+    assert!(!desktop.shows("Opening the picture…"));
+
+    // Someone who starts to select right after a click does not want to see it either.
+    desktop.click_at(at(12.5), 1);
+    desktop.window.step();
+    desktop.drag(at(12.1), at(16.9));
+    assert_eq!(desktop.copied().as_deref(), Some("t.png"));
+    desktop.rest();
+    assert_eq!(order(&desktop, &connect), None);
+
+    // The program has the mouse now, so there is nothing to select.
+    desktop.print(&connect, "\x1b[?1002h\x1b[?1006h");
+    desktop.click_at(at(12.5), 2);
+    desktop.rest();
+    assert!(matches!(order(&desktop, &connect), Some(Order::Start(_, Work::Look { .. }))));
 }
 
 #[test]
@@ -2237,7 +2273,7 @@ fn scenes() -> Vec<Scene> {
             let cell = desktop.cell(&connect);
             let at = vec2(30.0, line.unwrap() as f32 + 0.5) * cell + vec2(12.0, 8.0);
             desktop.click_at(pane.left_top() + at, 1);
-            desktop.window.run_ok();
+            desktop.rest();
             let Some(Order::Start(ticket, _)) = order(desktop, &connect) else { unreachable!() };
             let picture = Answer::Picture(Contents(harness::png(1600, 900)));
             desktop.report(&connect, Progress::Files(ticket, picture));

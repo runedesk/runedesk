@@ -29,6 +29,8 @@ pub enum LinkKind {
 pub struct Link {
     /// An address, or a path that may start in the folder of the shell.
     pub url: String,
+    /// What the path may be instead, if nothing is there.
+    pub or: Vec<String>,
     pub kind: LinkKind,
     /// The first and last cell, as line and column on the visible grid. A link
     /// can start above it or go on below, which leaves that end open.
@@ -78,18 +80,23 @@ pub fn is_web(url: &str) -> bool {
 /// The link at a point, either printed there or attached by the program. Only web addresses
 /// and pictures count: anything else could start a local program.
 pub fn at<T>(term: &Term<T>, point: Point) -> Option<Link> {
-    let (url, start, end) = match term.grid()[point].hyperlink() {
-        Some(_) => attached(term, point),
-        None => printed(term, point).or_else(|| printed_path(term, point)),
+    let one = |(text, start, end)| (vec![text], start, end);
+    let (texts, start, end) = match term.grid()[point].hyperlink() {
+        Some(_) => attached(term, point).map(one),
+        None => printed(term, point).map(one).or_else(|| printed_path(term, point)),
     }?;
-    let (url, kind) = match is_web(&url) {
-        true => (url, LinkKind::Web),
-        false => (path(&url)?, LinkKind::Picture),
+    let is_address = |text: &&String| is_web(text);
+    let (url, or, kind) = match texts.first().filter(is_address) {
+        Some(url) => (url.clone(), Vec::new(), LinkKind::Web),
+        None => {
+            let mut paths = texts.iter().filter_map(|text| path(text));
+            (paths.next()?, paths.collect(), LinkKind::Picture)
+        }
     };
     let offset = term.grid().display_offset();
     let visible = |point| point_to_viewport(offset, point).map(|at| (at.line, at.column.0));
     let (start_seen, end_seen) = (visible(start), visible(end));
-    let mut link = Link { url, kind, start: start_seen, end: end_seen, is_plain: false };
+    let mut link = Link { url, or, kind, start: start_seen, end: end_seen, is_plain: false };
     // It adds line ends where a program broke the text itself.
     link.is_plain = term.bounds_to_string(start, end).replace('\n', "") == link.shown();
     Some(link)
@@ -173,8 +180,9 @@ fn printed<T>(term: &Term<T>, point: Point) -> Option<(String, Point, Point)> {
     (has_server && (start..=end).contains(&point)).then(|| (url.to_owned(), start, end))
 }
 
-/// The path of a picture in the text. It goes on in the next line as an address does.
-fn printed_path<T>(term: &Term<T>, point: Point) -> Option<(String, Point, Point)> {
+/// What the path of a picture in the text can be, and where the first of them is. It goes on
+/// in the next line as an address does.
+fn printed_path<T>(term: &Term<T>, point: Point) -> Option<(Vec<String>, Point, Point)> {
     let grid = term.grid();
     let is_full = |line: Line| {
         let last = &grid[line][term.last_column()];
@@ -201,10 +209,11 @@ fn printed_path<T>(term: &Term<T>, point: Point) -> Option<(String, Point, Point
     }
     // The other half of a wide character belongs to the first.
     let position = points.partition_point(|(_, at)| *at <= point).checked_sub(1)?;
-    let path = picture_path::at(&text, points[position].0)?;
+    let paths = picture_path::at(&text, points[position].0);
+    let path = paths.first()?;
     let cell_at = |byte: usize| points[points.partition_point(|(start, _)| *start <= byte) - 1].1;
     let (start, end) = (cell_at(path.start), cell_at(path.end - 1));
-    Some((text[path].to_owned(), start, end))
+    Some((paths.into_iter().map(|path| text[path].to_owned()).collect(), start, end))
 }
 
 /// What a wide character leaves empty beside it.
@@ -257,7 +266,7 @@ mod tests {
     fn a_shown_address_always_names_its_server() {
         let shown = |url: String| {
             let kind = LinkKind::Web;
-            Link { url, kind, start: None, end: None, is_plain: true }.shown()
+            Link { url, or: Vec::new(), kind, start: None, end: None, is_plain: true }.shown()
         };
         let long = "x".repeat(1_000);
         for (url, expected) in [

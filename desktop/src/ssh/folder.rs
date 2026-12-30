@@ -10,7 +10,7 @@ use std::time::Duration;
 use russh::client::{Handle, Msg};
 use russh::{Channel, ChannelMsg, ChannelReadHalf};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 
@@ -216,15 +216,12 @@ async fn look_after(
     }
 }
 
-/// Opens a channel to ask for the folder of a program. `None` if the server does not.
-pub async fn beside_program(connection: &Handle<Handler>) -> Option<Channel<Msg>> {
-    timeout(READY_WITHIN, connection.channel_open_session()).await.ok()?.ok()
-}
-
 /// The folder of the program that has the keyboard in the terminal, if the server knows it.
-pub async fn of_program(channel: Channel<Msg>) -> Option<RemotePath> {
-    let (channel, question) = channel.split();
-    let question = Sending::new(question);
+/// It is asked on a channel that may not be open yet.
+pub async fn of_program(
+    channel: oneshot::Receiver<(ChannelReadHalf, Sending)>,
+) -> Option<RemotePath> {
+    let (channel, question) = timeout(READY_WITHIN, channel).await.ok()?.ok()?;
     let mut answers = Answers { channel, unread: Vec::new() };
     let asked = async {
         question.exec(true, format!("sh -c '{SCRIPT}'")).await.ok()?;

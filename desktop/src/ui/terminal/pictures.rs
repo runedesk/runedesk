@@ -13,6 +13,8 @@ use crate::ui::picture::Decoding;
 const SIDE: u32 = 2_048;
 /// How many bytes of the graphics card the pictures of one terminal take at most.
 const ROOM: usize = 256 * 1024 * 1024;
+/// How many of them there are at most. A tiny one takes far more than its pixels.
+const MOST: usize = 512;
 
 /// The pictures of one terminal that are ready to draw.
 #[derive(Default)]
@@ -75,7 +77,7 @@ impl Textures {
 
     /// Leaves room for one more, unless everything is on the screen.
     fn make_room(&mut self) {
-        while self.size() >= ROOM {
+        while self.size() >= ROOM || self.ready.len() >= MOST {
             let hidden = self.ready.iter().filter(|(_, ready)| ready.seen < self.passes);
             let Some((oldest, _)) = hidden.min_by_key(|(_, ready)| ready.seen) else { return };
             let oldest = *oldest;
@@ -132,5 +134,16 @@ mod tests {
         assert!(textures.decoding.is_some(), "the new one never gets its turn");
         assert!(!textures.ready.contains_key(&1_000), "the oldest one goes");
         assert!(textures.ready.contains_key(&1_001));
+    }
+
+    #[test]
+    fn many_tiny_pictures_make_room_too() {
+        let mut textures = Textures { passes: 10_000, ..Textures::default() };
+        for number in 0..2_000 {
+            textures.ready.insert(number, Ready { number, texture: None, seen: number });
+        }
+        textures.keep_up(&Context::default(), &[]);
+        assert!(textures.ready.len() < MOST);
+        assert!(textures.ready.contains_key(&1_999), "the newest ones stay");
     }
 }

@@ -156,9 +156,9 @@ impl Sftp {
         match work {
             Work::List(folder) => self.list(folder.as_ref(), &mut stop).await,
             Work::Open(path) => self.follow(&path, &mut stop).await,
-            Work::Look { path, folder } => {
-                let path = folder.as_ref().unwrap_or(&self.home).resolve(&path, &self.home);
-                self.open_picture(&path, &mut stop).await
+            Work::Look { path, or, folder } => {
+                let place = self.choose(&path, &or, folder.as_ref()).await;
+                self.open_picture(&place, &mut stop).await
             }
             Work::Save { file, contents, before } => {
                 self.save(&file, &contents, before.as_ref()).await
@@ -253,6 +253,26 @@ impl Sftp {
         opened.await.map_err(|problem| problem.at(&format!("Could not open “{path}”.")))
     }
 
+    /// Where a path leads, or the first of the `others` that has something if it has nothing.
+    async fn choose(
+        &self,
+        path: &str,
+        others: &[String],
+        folder: Option<&RemotePath>,
+    ) -> RemotePath {
+        let folder = folder.unwrap_or(&self.home);
+        let place = folder.resolve(path, &self.home);
+        if others.is_empty() || matches!(self.look(&place).await, Ok(Some(_))) {
+            return place;
+        }
+        for other in others.iter().map(|other| folder.resolve(other, &self.home)) {
+            if matches!(self.look(&other).await, Ok(Some(_))) {
+                return other;
+            }
+        }
+        place
+    }
+
     /// Reads a picture, and nothing else that may be there.
     async fn open_picture(&self, path: &RemotePath, stop: &mut Stop) -> Outcome<Answer> {
         let opened = async {
@@ -275,14 +295,17 @@ impl Sftp {
         if size.is_some_and(|size| size > PICTURE as u64) {
             return Err(too_large());
         }
-        tokio::select! {
+        let handle = self.open_file(file, OpenFlags::READ).await?;
+        let read = tokio::select! {
             // One byte more tells whether there is more.
-            bytes = self.start_of(file, PICTURE + 1) => match bytes? {
-                bytes if bytes.len() > PICTURE => Err(too_large()),
-                bytes => Ok(Answer::Picture(Contents(bytes))),
+            bytes = self.read_start(&handle, PICTURE + 1) => match bytes {
+                Ok(bytes) if bytes.len() > PICTURE => Err(too_large()),
+                bytes => bytes.map(|bytes| Answer::Picture(Contents(bytes))),
             },
             _ = stop => Ok(Answer::Stopped),
-        }
+        };
+        self.let_go(handle);
+        read
     }
 
     async fn preview(&self, file: &RemotePath) -> Outcome<Preview> {
@@ -311,22 +334,21 @@ impl Sftp {
     /// The first bytes of a file, no more than `limit`.
     pub(super) async fn start_of(&self, file: &RemotePath, limit: usize) -> Outcome<Vec<u8>> {
         let handle = self.open_file(file, OpenFlags::READ).await?;
-        let mut parts = std::pin::pin!(self.parts(&handle, limit as u64));
+        let bytes = self.read_start(&handle, limit).await;
+        self.let_go(handle);
+        bytes
+    }
+
+    async fn read_start(&self, file: &SftpHandle, limit: usize) -> Outcome<Vec<u8>> {
+        let mut parts = std::pin::pin!(self.parts(file, limit as u64));
         let mut bytes = Vec::new();
-        let end = loop {
-            match parts.next().await {
-                Some(Ok(part)) => {
-                    bytes.extend_from_slice(&part);
-                    if part.len() < PART {
-                        break Ok(());
-                    }
-                }
-                Some(Err(error)) => break Err(error),
-                None => break Ok(()),
+        while let Some(part) = parts.next().await {
+            let part = part?;
+            bytes.extend_from_slice(&part);
+            if part.len() < PART {
+                break;
             }
-        };
-        self.let_go(handle.clone());
-        end?;
+        }
         bytes.truncate(limit);
         Ok(bytes)
     }

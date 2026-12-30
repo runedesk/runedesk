@@ -3,6 +3,7 @@
 //! A picture that a program puts at the cursor is attached to the cells there, as links are.
 //! So it moves, wraps and disappears with them, and nothing here has to follow the text.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::Arc;
@@ -95,12 +96,15 @@ impl Picture {
     /// program sent something else than it said.
     pub fn decode(&self, side: u32) -> Option<ColorImage> {
         let most = if self.format == Format::Png { picture::LARGEST } else { self.pixels() };
-        let data = if self.is_compressed { &inflated(&self.data, most) } else { &self.data };
+        let data = match self.is_compressed {
+            true => Cow::from(inflated(&self.data, most)),
+            false => Cow::from(&self.data),
+        };
         let [width, height] = self.size;
-        let picture = match self.format {
-            Format::Png => return picture::decode(data, side).ok(),
-            Format::Rgb => DynamicImage::from(RgbImage::from_raw(width, height, data.clone())?),
-            Format::Rgba => DynamicImage::from(RgbaImage::from_raw(width, height, data.clone())?),
+        let picture: DynamicImage = match self.format {
+            Format::Png => return picture::decode(&data, side).ok(),
+            Format::Rgb => RgbImage::from_raw(width, height, data.into_owned())?.into(),
+            Format::Rgba => RgbaImage::from_raw(width, height, data.into_owned())?.into(),
         };
         picture::fit(picture, side)
     }
@@ -401,27 +405,31 @@ impl Pictures {
         slices
     }
 
-    /// Shows what the edge of the pane cut off when it was at `edge`. The emulator does not
-    /// keep empty cells beyond it.
-    pub fn widen<T>(&self, term: &mut Term<T>, edge: usize) {
-        if self.placements.is_empty() || term.columns() <= edge {
+    /// Shows what the edge of a narrower pane cut off. The emulator does not keep empty cells
+    /// beyond it. What a program erased on the right of a picture comes back too, because it
+    /// looks the same.
+    pub fn widen<T>(&self, term: &mut Term<T>) {
+        if self.placements.is_empty() {
             return;
         }
-        let columns = term.columns();
         let mut wrapped = 0;
         for line in (term.topmost_line().0..=term.bottommost_line().0).map(Line) {
             let row = &mut term.grid_mut()[line];
-            let last = row[Column(edge - 1)].clone();
-            let mark = last.hyperlink().and_then(|link| Mark::read(&link));
-            let end = mark.and_then(|mark| {
-                let placement = self.placements.get(&mark.placement)?;
-                (mark.start + usize::from(placement.columns)).checked_sub(wrapped)
-            });
-            for column in (edge..end.unwrap_or_default().min(columns)).map(Column) {
-                if row[column] != Cell::default() {
-                    break;
+            for column in 1..row.len() {
+                let before = &row[Column(column - 1)];
+                if before.extra.is_none() || row[Column(column)] != Cell::default() {
+                    continue;
                 }
-                row[column].extra.clone_from(&last.extra);
+                let mark = before.hyperlink().and_then(|link| Mark::read(&link));
+                let goes_on = mark.is_some_and(|mark| {
+                    let placement = self.placements.get(&mark.placement);
+                    let at = (wrapped + column).checked_sub(mark.start);
+                    placement.zip(at).is_some_and(|(it, at)| at < usize::from(it.columns))
+                });
+                if goes_on {
+                    let extra = before.extra.clone();
+                    row[Column(column)].extra = extra;
+                }
             }
             wrapped = wrapped_after(row, wrapped);
         }
@@ -512,16 +520,21 @@ struct Mark {
 
 /// How many cells of a line are in the rows above this one.
 fn wrapped_before<T>(term: &Term<T>, line: Line) -> usize {
-    let last = term.last_column();
     let above = (term.topmost_line().0..line.0).rev();
-    let is_wrapped = |line: &i32| term.grid()[Line(*line)][last].flags.contains(Flags::WRAPLINE);
-    above.take_while(is_wrapped).count() * term.columns()
+    above.map_while(|line| wrapped(&term.grid()[Line(line)])).sum()
 }
 
 /// The same for the row below this one, which has `before` above it.
 fn wrapped_after(row: &Row<Cell>, before: usize) -> usize {
-    let is_wrapped = row.last().is_some_and(|cell| cell.flags.contains(Flags::WRAPLINE));
-    if is_wrapped { before + row.len() } else { 0 }
+    wrapped(row).map_or(0, |cells| before + cells)
+}
+
+/// How many cells of a line are in this row, if it goes on in the next one.
+fn wrapped(row: &Row<Cell>) -> Option<usize> {
+    let flags = row.last()?.flags;
+    // A wide character did not fit, and what it left empty is only there in this width.
+    let gap = flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+    flags.contains(Flags::WRAPLINE).then(|| row.len() - usize::from(gap))
 }
 
 impl Mark {
@@ -682,6 +695,73 @@ mod tests {
     }
 
     #[test]
+    fn a_program_can_make_up_the_link_of_a_picture() {
+        let mut terminal = terminal(5, 3);
+        send(&mut terminal, "a=t,f=100,i=7", &png(10, 10));
+        send(&mut terminal, "a=p,i=7,c=9,r=1,C=1", b"");
+        let placement = terminal.pictures.placements.keys().next().copied().unwrap();
+        for (row, start) in [(0, usize::MAX), (u16::MAX, 0), (0, 0)] {
+            let mark = Mark { placement, row, start }.link();
+            terminal.feed(format!("\x1b[H\x1b]8;;{}\x1b\\abcde", mark.uri()).as_bytes());
+            assert_eq!(seen(&mut terminal).len(), usize::from((row, start) == (0, 0)));
+            for columns in [9, 5] {
+                terminal.resize(GridSize { columns, lines: 3 }, (10, 20));
+                terminal.screen();
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_behind_a_wrapped_text_is_whole_again_too() {
+        let mut terminal = terminal(10, 6);
+        terminal.feed(&[b'x'; 17]);
+        send(&mut terminal, "a=T,f=100,i=7,c=20,r=1", &png(10, 10));
+        assert_eq!(seen(&mut terminal), [(1, 7, 3, [0, 0])]);
+        terminal.resize(GridSize { columns: 50, lines: 6 }, (10, 20));
+        assert_eq!(seen(&mut terminal), [(0, 17, 20, [0, 0])]);
+    }
+
+    #[test]
+    fn a_picture_behind_a_full_screen_program_is_whole_again_afterwards() {
+        let mut terminal = terminal(20, 6);
+        let resize = |terminal: &mut Terminal, columns| {
+            terminal.resize(GridSize { columns, lines: 6 }, (10, 20));
+        };
+        send(&mut terminal, "a=T,f=100,i=7,c=8,r=2", &png(10, 10));
+        terminal.feed(b"\r\n");
+        let whole = seen(&mut terminal);
+        assert_eq!(whole, [(0, 0, 8, [0, 0]), (1, 0, 8, [0, 1])]);
+        terminal.feed(b"\x1b[?1049h");
+        for columns in [5, 7, 6, 20] {
+            resize(&mut terminal, columns);
+        }
+        terminal.feed(b"\x1b[?1049l");
+        assert_eq!(seen(&mut terminal), whole);
+        // In a wrapped line, each width cuts it somewhere else.
+        terminal.feed(b"\x1b[2J\x1b[H\x1b[3J");
+        resize(&mut terminal, 12);
+        terminal.feed(&[b'x'; 13]);
+        send(&mut terminal, "a=p,i=7,c=20,r=1", b"");
+        terminal.feed(b"\x1b[?1049h");
+        for columns in [5, 10, 7, 50] {
+            resize(&mut terminal, columns);
+        }
+        terminal.feed(b"\x1b[?1049l");
+        assert_eq!(seen(&mut terminal), [(0, 13, 20, [0, 0])]);
+        terminal.feed(b"\x1b[2J\x1b[H\x1b[3J");
+        resize(&mut terminal, 20);
+        send(&mut terminal, "a=p,i=7,c=8,r=2", b"");
+        terminal.feed(b"\r\n");
+        // The pane is still narrow when that program is over.
+        terminal.feed(b"\x1b[?1049h");
+        resize(&mut terminal, 5);
+        terminal.feed(b"\x1b[?1049l");
+        assert_eq!(seen(&mut terminal), [(0, 0, 5, [0, 0]), (1, 0, 5, [0, 1])]);
+        resize(&mut terminal, 20);
+        assert_eq!(seen(&mut terminal), whole);
+    }
+
+    #[test]
     fn a_picture_in_a_wrapped_line_starts_where_the_cursor_was() {
         let mut terminal = terminal(5, 6);
         terminal.feed(b"1234567");
@@ -689,6 +769,17 @@ mod tests {
         assert_eq!(seen(&mut terminal), [(1, 2, 2, [0, 0])]);
         terminal.resize(GridSize { columns: 20, lines: 6 }, (10, 20));
         assert_eq!(seen(&mut terminal), [(0, 7, 2, [0, 0])]);
+    }
+
+    #[test]
+    fn a_picture_stays_behind_wide_characters() {
+        // Each row has an empty cell at its end, where no other one fits.
+        let mut terminal = terminal(5, 6);
+        terminal.feed("漢漢漢".as_bytes());
+        send(&mut terminal, "a=T,f=100,i=7,c=2,r=1", &png(10, 10));
+        assert_eq!(seen(&mut terminal), [(1, 2, 2, [0, 0])]);
+        terminal.resize(GridSize { columns: 20, lines: 6 }, (10, 20));
+        assert_eq!(seen(&mut terminal), [(0, 6, 2, [0, 0])]);
     }
 
     #[test]

@@ -44,12 +44,22 @@ pub fn decode(file: &[u8], side: u32) -> Result<ColorImage, &'static str> {
 
 /// Makes a picture smaller if it has to be. `None` if there is nothing in it.
 pub fn fit(picture: DynamicImage, side: u32) -> Option<ColorImage> {
-    if picture.width() == 0 || picture.height() == 0 {
+    let (width, height) = (picture.width(), picture.height());
+    if width == 0 || height == 0 {
         return None;
     }
-    let is_larger = picture.width() > side || picture.height() > side;
-    let picture =
-        if is_larger { picture.resize(side, side, FilterType::Triangle) } else { picture };
+    let longest = width.max(height);
+    // It gets as low as it should be first, and has 16 bytes for each pixel until it is as
+    // narrow, too. That can be far more than the picture itself takes, if that is wide.
+    let low = (u64::from(height) * u64::from(side) / u64::from(longest)).max(1);
+    let picture = if longest <= side {
+        picture
+    } else if u64::from(width) * low * 16 <= LARGEST {
+        picture.resize(side, side, FilterType::Triangle)
+    } else {
+        // Not as smooth, but this needs nothing beside the result.
+        picture.thumbnail(side, side)
+    };
     let picture = picture.into_rgba8();
     let size = [picture.width(), picture.height()].map(|side| side as usize);
     Some(ColorImage::from_rgba_unmultiplied(size, picture.as_raw()))
@@ -86,6 +96,27 @@ mod tests {
         let picture = decode(&file([400, 100], ImageFormat::Png), 200).unwrap();
         assert_eq!(picture.resolution(), [200, 50]);
         assert_ne!(picture.pixels()[0], Color32::BLACK);
+    }
+
+    #[test]
+    fn a_picture_that_would_need_much_memory_to_shrink_looks_the_same() {
+        // Half of it is red, and half of it is blue.
+        let half = |x: u32, width: u32| {
+            image::Rgb(if x < width / 2 { [200, 30, 30] } else { [30, 30, 200] })
+        };
+        for (size, side, small) in [
+            ([20_000_000, 1], 100, [100, 1]),
+            ([6_000, 4_000], 3_000, [3_000, 2_000]),
+            ([5_000, 4_000], 4_999, [4_999, 3_999]),
+        ] {
+            let [width, height] = size;
+            let picture = image::RgbImage::from_fn(width, height, |x, _| half(x, width));
+            let picture = fit(picture.into(), side).unwrap();
+            assert_eq!(picture.resolution(), small, "{size:?}");
+            let row = &picture.pixels()[picture.pixels().len() - small[0]..];
+            assert_eq!(row[0], Color32::from_rgb(200, 30, 30), "{size:?}");
+            assert_eq!(row[small[0] - 1], Color32::from_rgb(30, 30, 200), "{size:?}");
+        }
     }
 
     #[test]

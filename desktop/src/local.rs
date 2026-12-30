@@ -282,8 +282,8 @@ impl Shell {
                     self.pty.on_resize(window_size(sizes));
                 }
             }
-            Input::Files(Order::Start(ticket, Work::Look { path, folder })) => {
-                self.look(ticket, path, folder);
+            Input::Files(Order::Start(ticket, Work::Look { path, or, folder })) => {
+                self.look(ticket, path, or, folder);
             }
             // There is no server that could ask or offer anything.
             _ => {}
@@ -291,10 +291,11 @@ impl Shell {
     }
 
     /// Reads a picture. The shell does not wait for a slow drive.
-    fn look(&self, ticket: Ticket, path: String, folder: Option<RemotePath>) {
+    fn look(&self, ticket: Ticket, path: String, or: Vec<String>, folder: Option<RemotePath>) {
         let (places, report) = (self.places.clone(), self.report.clone());
         thread::spawn(move || {
-            let answer = places.read(&path, folder).map_or_else(Answer::Failed, Answer::Picture);
+            let answer =
+                places.read(&path, &or, folder).map_or_else(Answer::Failed, Answer::Picture);
             report(Progress::Files(ticket, answer));
         });
     }

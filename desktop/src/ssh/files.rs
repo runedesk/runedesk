@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use russh::client::Handle;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
@@ -13,6 +15,7 @@ use super::READY_WITHIN;
 use super::folder;
 use super::handler::Handler;
 use super::sftp::Sftp;
+use super::tunnel::Sending;
 use crate::attempt::Report;
 use crate::files::{Answer, Order, RemotePath, Ticket, Work};
 use crate::runtime::Progress;
@@ -29,6 +32,8 @@ pub async fn serve(
     let mut working = JoinSet::new();
     // Dropping one of these stops the work.
     let mut stops: HashMap<Ticket, oneshot::Sender<()>> = HashMap::new();
+    // Channels for work that also has to find out where a program runs.
+    let mut opening = FuturesUnordered::new();
     loop {
         tokio::select! {
             order = orders.recv() => match order {
@@ -43,24 +48,39 @@ pub async fn serve(
                             }
                         },
                     };
-                    let (stop, stopped) = oneshot::channel();
+                    let (stop, mut stopped) = oneshot::channel();
                     stops.insert(ticket, stop);
                     let report = report.clone();
                     let beside_program = match &work {
-                        Work::Look { path, .. } if !RemotePath::is_whole(path) => {
-                            folder::beside_program(connection).await
+                        Work::Look { path, or, .. }
+                            if !or.iter().chain([path]).all(|path| RemotePath::is_whole(path)) =>
+                        {
+                            let (sender, channel) = oneshot::channel();
+                            opening.push(async move {
+                                if let Ok(opened) = connection.channel_open_session().await {
+                                    // It closes if nobody waits for it any more.
+                                    let (answers, question) = opened.split();
+                                    let _ = sender.send((answers, Sending::new(question)));
+                                }
+                            });
+                            Some(channel)
                         }
                         _ => None,
                     };
                     working.spawn(async move {
+                        let say = |answer| report(Progress::Files(ticket, answer));
                         let work = match (work, beside_program) {
-                            (Work::Look { path, folder }, Some(channel)) => {
-                                let of_program = folder::of_program(channel).await;
-                                Work::Look { path, folder: of_program.or(folder) }
-                            }
+                            (Work::Look { path, or, folder }, Some(channel)) => tokio::select! {
+                                of_program = folder::of_program(channel) => {
+                                    Work::Look { path, or, folder: of_program.or(folder) }
+                                }
+                                _ = &mut stopped => {
+                                    say(Answer::Stopped);
+                                    return None;
+                                }
+                            },
                             (work, _) => work,
                         };
-                        let say = |answer| report(Progress::Files(ticket, answer));
                         let mut broken = None;
                         let answer = sftp.perform(work, stopped, &say).await;
                         say(answer.unwrap_or_else(|problem| {
@@ -73,6 +93,7 @@ pub async fn serve(
                 Some(Order::Stop(ticket)) => drop(stops.remove(&ticket)),
                 None => break,
             },
+            Some(()) = opening.next() => {}
             Some(done) = working.join_next() => {
                 let broken = settle(done);
                 // Its ticket may already belong to the next try.

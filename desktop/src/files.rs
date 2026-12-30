@@ -291,9 +291,11 @@ pub enum Work {
     /// Lists the folder or reads the text or the picture that a path leads to.
     Open(RemotePath),
     /// Reads a picture that a program in the terminal wrote about. If the path starts in no
-    /// folder, that is the one of the program, or else this one.
+    /// folder, that is the one of the program, or else this one. If nothing is there, the
+    /// first of the others counts that leads to something.
     Look {
         path: String,
+        or: Vec<String>,
         folder: Option<RemotePath>,
     },
     /// Writes a text file, but only if it still is what it was before. With `None`, it

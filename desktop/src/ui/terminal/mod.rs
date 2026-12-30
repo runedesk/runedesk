@@ -4,6 +4,8 @@
 mod draw;
 mod pictures;
 
+use std::time::Duration;
+
 use egui::{
     Context, CursorIcon, Event, EventFilter, FontId, IMEPurpose, Id, ImeEvent, Key, Modifiers,
     MouseWheelUnit, OpenUrl, OutputCommand, PointerButton, Pos2, Rect, Response, Role, Sense, Ui,
@@ -42,6 +44,9 @@ pub struct View {
     /// A click on a link that the program has not heard of. It only does if this turns out
     /// to be a drag.
     on_link: Option<LinkClick>,
+    /// The path of a picture that was clicked, and when. A second click selects the path, so
+    /// the picture only opens once it is too late for one.
+    clicked_picture: Option<(Link, f64)>,
     selecting: bool,
     /// Whether the terminal was meant to have the keyboard, and had it.
     ready: bool,
@@ -83,7 +88,7 @@ pub struct Wanted {
     pub drawer: bool,
     pub paste: Option<String>,
     /// The path of one to look at, as a program wrote it.
-    pub picture: Option<String>,
+    pub picture: Option<Link>,
 }
 
 /// Whether a terminal can have the keyboard.
@@ -209,12 +214,13 @@ impl View {
         self.tell_focus(scene, target, focused);
         if scene.is_phone {
             if let Some(link) = self.touch(ui, scene, target, &layout, &response, keys) {
-                open(ui, link, &mut wanted);
+                self.follow(ui, link);
             }
         } else if scene.drag.is_none() {
             // A program that follows every move must not hear a tab being dragged over it.
             self.mouse(ui, scene, target, &layout, &response, &mut wanted);
         }
+        wanted.picture = self.picture_to_open(ui, tab);
 
         let mut screen = terminal.lock().screen();
         // Nothing can be typed any more, or not yet.
@@ -243,6 +249,7 @@ impl View {
     /// The terminal is out of sight, or something else took its place.
     pub fn leave(&mut self, scene: &mut Scene, target: Target) {
         self.return_keyboard();
+        self.clicked_picture = None;
         self.tell_focus(scene, target, false);
     }
 
@@ -372,12 +379,12 @@ impl View {
         // A button pressed for the program must never paste on release.
         if remote && !self.selecting || !self.held.is_empty() || self.on_link.is_some() {
             if let Some(link) = self.report_mouse(ui, scene, target, layout, response, mode) {
-                open(ui, link, wanted);
+                self.follow(ui, link);
             }
             return;
         }
         if let Some(link) = self.select(ui, scene, terminal, layout, response, link) {
-            open(ui, link, wanted);
+            self.follow(ui, link);
         }
         // On Linux the middle button pastes what was selected last, anywhere.
         if tab.state == TabState::Open && response.contains_pointer() {
@@ -417,6 +424,7 @@ impl View {
             let what = if alt { Select::Block } else { Select::Characters };
             terminal.select(what, layout.spot(from));
             self.selecting = true;
+            self.clicked_picture = None;
         }
         if self.selecting
             && let Some(to) = now_at
@@ -430,6 +438,7 @@ impl View {
                 let lines = response.triple_clicked();
                 terminal.select(if lines { Select::Lines } else { Select::Words }, layout.spot(at));
                 selected = true;
+                self.clicked_picture = None;
             } else if link.is_some() {
                 clicked = link;
             } else {
@@ -444,6 +453,31 @@ impl View {
             }
         }
         clicked
+    }
+
+    /// Opens a link that was clicked, or notes that it has to be opened soon.
+    fn follow(&mut self, ui: &Ui, link: Link) {
+        match link.kind {
+            LinkKind::Web => ui.ctx().open_url(OpenUrl::new_tab(link.url)),
+            LinkKind::Picture => {
+                self.clicked_picture = Some((link, ui.input(|input| input.time)));
+            }
+        }
+    }
+
+    /// The path of the picture that was clicked, once that was no double click.
+    fn picture_to_open(&mut self, ui: &Ui, tab: &Tab) -> Option<Link> {
+        self.clicked_picture.take_if(|_| tab.state != TabState::Open);
+        let (_, clicked_at) = self.clicked_picture.as_ref()?;
+        let (now, is_down) = ui.input(|input| (input.time, input.pointer.any_down()));
+        let delay = ui.ctx().options(|options| options.input_options.max_double_click_delay);
+        let left = clicked_at + delay - now;
+        if left > 0.0 {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
+        } else if !is_down {
+            return self.clicked_picture.take().map(|(link, _)| link);
+        }
+        None
     }
 
     fn wheel(
@@ -710,13 +744,6 @@ fn link_at(Target { tab, terminal }: Target, spot: Spot) -> Option<Link> {
         && (fields.protocol == Protocol::Local || fields.offers_files());
     let link = terminal.lock().link_at(spot.column, spot.line)?;
     (link.kind == LinkKind::Web || has_pictures).then_some(link)
-}
-
-fn open(ui: &Ui, link: Link, wanted: &mut Wanted) {
-    match link.kind {
-        LinkKind::Web => ui.ctx().open_url(OpenUrl::new_tab(link.url)),
-        LinkKind::Picture => wanted.picture = Some(link.url),
-    }
 }
 
 /// Gives the terminal as many cells as fit, and tells the connection.

@@ -318,7 +318,8 @@ fn openssh_finds_a_picture_where_the_program_is_that_wrote_about_it() {
     let attempt = sign_in(&mut client, Protocol::Ssh);
     let mut screen = Screen::of(&client, &attempt);
     let mut look = || {
-        let picture = screen.do_it(Work::Look { path: "a.png".to_owned(), folder: None });
+        let picture =
+            screen.do_it(Work::Look { path: "a.png".to_owned(), or: vec![], folder: None });
         let Answer::Picture(contents) = picture else { panic!("{picture:?}") };
         PathBuf::from(String::from_utf8(contents.0).unwrap())
     };

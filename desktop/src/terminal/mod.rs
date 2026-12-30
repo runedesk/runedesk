@@ -116,6 +116,9 @@ pub struct Terminal {
     outbox: Outbox,
     events: mpsc::Receiver<Event>,
     size: GridSize,
+    /// Whether the pane got another width while a full-screen program was in front. The text
+    /// behind it is only within reach once that program is over.
+    resized_behind: bool,
     /// The size of one cell in pixels, for programs that ask.
     cell: (u16, u16),
     search: Option<Search>,
@@ -148,6 +151,7 @@ impl Terminal {
             outbox,
             events,
             size,
+            resized_behind: false,
             cell: (8, 16),
             search: None,
             command_line: CommandLine::default(),
@@ -191,6 +195,10 @@ impl Terminal {
     fn process(&mut self, change: impl FnOnce(&mut Self)) -> Vec<u8> {
         let (offset, before) = self.scroll_position();
         change(self);
+        if self.resized_behind && !self.mode().contains(TermMode::ALT_SCREEN) {
+            self.resized_behind = false;
+            self.pictures.widen(&mut self.term);
+        }
         let moved = self.term.history_size().saturating_sub(before);
         self.stay_at(offset + moved);
         self.trim_scrollback();
@@ -393,11 +401,13 @@ impl Terminal {
         if size == self.size {
             return has_new_cells;
         }
-        let edge = usize::from(self.size.columns);
-        self.size = size;
+        let before = std::mem::replace(&mut self.size, size);
         self.term.resize(size);
         self.trim_scrollback();
-        self.pictures.widen(&mut self.term, edge);
+        if size.columns > before.columns {
+            self.pictures.widen(&mut self.term);
+            self.resized_behind = self.mode().contains(TermMode::ALT_SCREEN);
+        }
         if let Some(search) = &mut self.search {
             // Its place in the old grid means nothing in the new one.
             search.current = None;

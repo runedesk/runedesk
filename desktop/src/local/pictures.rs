@@ -20,22 +20,32 @@ pub struct Places {
 }
 
 impl Places {
-    /// Reads the picture that a path leads to, or says why it cannot. The shell may have said
-    /// in which `folder` it is.
-    pub fn read(&self, path: &str, folder: Option<RemotePath>) -> Result<Contents, String> {
-        let read = self.find(path, folder).and_then(|file| read(&file));
-        read.map_err(|reason| format!("Could not open “{path}”. {reason}"))
+    /// Reads the picture that a path leads to, or says why it cannot. The first of the
+    /// `others` counts that is there if this one is not. The shell may have said in which
+    /// `folder` it is.
+    pub fn read(
+        &self,
+        path: &str,
+        others: &[String],
+        folder: Option<RemotePath>,
+    ) -> Result<Contents, String> {
+        let find = |path: &str| self.find(path, folder.as_ref());
+        let found = find(path)
+            .or_else(|reason| others.iter().find_map(|other| find(other).ok()).ok_or(reason));
+        found
+            .and_then(|file| read(&file))
+            .map_err(|reason| format!("Could not open “{path}”. {reason}"))
     }
 
     /// The program that wrote a path may be any of those that run in the terminal, so the
     /// first folder counts that has such a file.
-    fn find(&self, path: &str, folder: Option<RemotePath>) -> Result<PathBuf, String> {
+    fn find(&self, path: &str, folder: Option<&RemotePath>) -> Result<PathBuf, String> {
         const MISSING: &str = "It is not there.";
         let path = on_a_drive(path);
         if leads_elsewhere(&path) || !picture::is_name_of_one(&path) {
             return Err("RuneDesk only opens pictures on the drives of this computer.".to_owned());
         }
-        if Path::new(&path).is_absolute() || path.starts_with('~') {
+        if Path::new(&path).is_absolute() || Path::new(&path).starts_with("~") {
             let file = working_directory::in_home(&path, self.home.as_deref())?;
             return file.exists().then_some(file).ok_or_else(|| MISSING.to_owned());
         }
@@ -107,18 +117,26 @@ mod tests {
         }
         std::fs::write(home.join("h.png"), "home").unwrap();
         std::fs::write(start.join("out/s.png"), "start").unwrap();
+        std::fs::write(start.join("~s.png"), "start").unwrap();
         std::fs::write(start.join("secret.txt"), "secret").unwrap();
         let whole = start.join("out").join("s.png").display().to_string();
         let places = Places { shell: None, start: Some(start), home: Some(home) };
-        let read = |path: &str| places.read(path, None).map(|contents| contents.0);
+        let read = |path: &str| places.read(path, &[], None).map(|contents| contents.0);
         for (path, contents) in [
             ("~/h.png", "home"),
             ("out/s.png", "start"),
             ("./out/s.png", "start"),
+            ("~s.png", "start"),
             (&whole, "start"),
         ] {
             assert_eq!(read(path), Ok(contents.into()), "{path}");
         }
+        let others = ["no.png", "~/h.png", "out/s.png"].map(str::to_owned);
+        let read_any = |path| places.read(path, &others, None).map(|contents| contents.0);
+        assert_eq!(read_any("out as s.png"), Ok(b"home".to_vec()));
+        assert_eq!(read_any("out/s.png"), Ok(b"start".to_vec()));
+        let missing = places.read("a.png", &others[..1], None).unwrap_err();
+        assert!(missing.contains("“a.png”"), "{missing}");
         for path in ["h.png", "~/s.png", "secret.txt", "out", "", "/s.png"] {
             assert!(read(path).unwrap_err().contains(path), "{path}");
         }
@@ -137,7 +155,7 @@ mod tests {
         let reported = now.to_str().unwrap().replace('\\', "/");
         let reported = RemotePath::new(format!("/{}", reported.trim_start_matches('/')));
         let places = Places { start: Some(start), ..Places::default() };
-        let read = |folder| places.read("a.png", folder).map(|contents| contents.0);
+        let read = |folder| places.read("a.png", &[], folder).map(|contents| contents.0);
         assert_eq!(read(Some(reported)), Ok(b"now".to_vec()));
         assert_eq!(read(Some(RemotePath::new("/not/there"))), Ok(b"start".to_vec()));
         assert_eq!(read(None), Ok(b"start".to_vec()));
@@ -150,8 +168,10 @@ mod tests {
         let huge = File::create(folder.path().join("b.png")).unwrap();
         huge.set_len(PICTURE as u64 + 1).unwrap();
         let places = Places { start: Some(folder.path().to_owned()), ..Places::default() };
-        assert!(places.read("a.png", None).is_err());
-        assert!(places.read("b.png", None).unwrap_err().ends_with("too large to show it here."));
+        assert!(places.read("a.png", &[], None).is_err());
+        assert!(
+            places.read("b.png", &[], None).unwrap_err().ends_with("too large to show it here.")
+        );
     }
 
     #[cfg(windows)]
@@ -168,7 +188,7 @@ mod tests {
         ] {
             assert!(leads_elsewhere(path), "{path}");
             assert!(
-                Places::default().read(path, None).unwrap_err().contains("only opens"),
+                Places::default().read(path, &[], None).unwrap_err().contains("only opens"),
                 "{path}"
             );
         }
@@ -192,7 +212,7 @@ mod tests {
             program.current_dir(folder.path()).stdin(input).stdout(output).spawn().unwrap();
         // The test itself is the shell.
         let places = Places { shell: Some(std::process::id()), ..Places::default() };
-        let found = places.read("p.png", None);
+        let found = places.read("p.png", &[], None);
         program.kill().unwrap();
         program.wait().unwrap();
         assert_eq!(found, Ok(Contents(b"program".to_vec())));

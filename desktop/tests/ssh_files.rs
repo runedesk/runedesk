@@ -8,7 +8,7 @@ mod keys;
 mod server;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client::files::{Screen, local, names, names_in, noise, path, text, upload};
 use client::{Attempt, Client, ready, secret, until};
@@ -477,7 +477,7 @@ fn a_folder_without_an_end_is_cut_off_or_given_up() {
 }
 
 fn look(path: &str, folder: Option<&str>) -> Work {
-    Work::Look { path: path.to_owned(), folder: folder.map(RemotePath::new) }
+    Work::Look { path: path.to_owned(), or: vec![], folder: folder.map(RemotePath::new) }
 }
 
 #[test]
@@ -500,7 +500,35 @@ fn a_picture_is_read_from_where_a_program_wrote_about_it() {
     assert_eq!(server.seen.lock().unwrap().asked, [1, 1, 1], "it only asks if it has to");
     let reason = "Could not open “/srv/www/b.png”. It is not there.";
     assert_eq!(screen.refusal(look("b.png", None)), reason);
+    let or = ["no.png", "~/b.png", "a.png"].map(str::to_owned).to_vec();
+    let mut look_for = |path: &str| {
+        screen.do_it(Work::Look { path: path.to_owned(), or: or.clone(), folder: None })
+    };
+    assert_eq!(look_for("/srv/www as b.png"), found(b"b"), "the first that is there");
+    assert_eq!(look_for("/srv/www/a.png"), found(&bytes));
     assert_eq!(server.shells(), [""], "nothing was typed to find out");
+}
+
+#[test]
+fn nothing_waits_for_the_folder_of_a_program() {
+    let late = Duration::from_secs(3);
+    for options in [
+        Options { commands: Commands::KeepSilent, ..Options::default() },
+        Options { channel_delay: late, ..Options::default() },
+    ] {
+        let (_server, mut client, attempt) = with_shell(options);
+        let mut screen = Screen::of(&client, &attempt);
+        screen.list("/srv");
+        let started = Instant::now();
+        let ticket = screen.start(look("a.png", None));
+        screen.list("/srv");
+        assert_eq!(screen.said(ticket), []);
+        screen.stop(ticket);
+        assert_eq!(screen.end(ticket), Answer::Stopped);
+        assert!(started.elapsed() < late, "it took {:?}", started.elapsed());
+        client.connections.close(attempt.connection);
+        client.expect_no_tasks();
+    }
 }
 
 #[test]
@@ -553,6 +581,7 @@ fn only_a_file_of_a_sensible_size_is_a_picture() {
     until("it is on its way", || is_read().then_some(()));
     screen.stop(ticket);
     assert_eq!(screen.end(ticket), Answer::Stopped);
+    until("the server closes it", || (disk().open == 0).then_some(()));
 }
 
 #[test]

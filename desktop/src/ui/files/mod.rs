@@ -27,7 +27,7 @@ use super::{Action, Scene};
 use crate::files::{Answer, FileName, Listing, Order, RemotePath, Ticket, Work};
 use crate::model::{CredentialId, Session, SessionFields};
 use crate::runtime::Input as Message;
-use crate::terminal::{BASH_REPORT, Place as Whereabouts, SharedTerminal};
+use crate::terminal::{BASH_REPORT, Link, Place as Whereabouts, SharedTerminal};
 use crate::workspace::{ConnectionId, Tab, TabId, TabState};
 use dialogs::{Dialog, Wish};
 use list::{Choice, List};
@@ -238,12 +238,13 @@ impl Browser {
 
     /// Opens a picture that a program in the terminal wrote about, in `folder` unless that
     /// program is in another one.
-    pub fn look(&mut self, scene: &mut Scene, tab: &Tab, path: String, folder: Option<RemotePath>) {
+    pub fn look(&mut self, scene: &mut Scene, tab: &Tab, link: Link, folder: Option<RemotePath>) {
         self.belong_to(tab);
         // A text may have waited for this connection.
         if self.dialog.is_none() {
+            let Link { url: path, or, .. } = link;
             let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
-            let ticket = self.start(scene, tab, Work::Look { path, folder });
+            let ticket = self.start(scene, tab, Work::Look { path, or, folder });
             self.dialog = Some(Dialog::Picture(PictureForm::opening(name, ticket)));
         }
     }

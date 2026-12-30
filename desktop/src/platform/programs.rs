@@ -14,8 +14,12 @@ pub fn folders(shell: u32) -> Vec<PathBuf> {
     let mut found = vec![Pid::from_u32(shell)];
     let mut looked_at = 0;
     while let Some(parent) = found.get(looked_at).copied() {
-        let children = system.processes().iter().filter(|(_, it)| it.parent() == Some(parent));
-        // Windows gives the numbers of processes that are gone to others, even to a parent.
+        // Windows gives the numbers of processes that are gone to others. A child that is older
+        // than its parent belongs to the one that had the number before.
+        let since = system.process(parent).map_or(0, |it| it.start_time());
+        let children = system.processes().iter();
+        let children =
+            children.filter(|(_, it)| it.parent() == Some(parent) && it.start_time() >= since);
         let mut new: Vec<_> =
             children.map(|(id, _)| *id).filter(|id| !found.contains(id)).collect();
         new.sort();
