@@ -1152,6 +1152,61 @@ fn a_server_without_statistics_says_why_and_can_be_asked_again() {
 }
 
 #[test]
+fn a_bar_of_any_width_says_why_nothing_comes() {
+    let reason = "They need a Linux server. This one is Darwin.";
+    for width in (360..=1500).step_by(60) {
+        for usage in [false, true] {
+            let options = if usage { with_usage() } else { Options::default() };
+            let size = Vec2::new(width as f32, 700.0);
+            let mut desktop = Desktop::new(Options { size, ..options });
+            let shell = Shell::open(&mut desktop);
+            let says = |desktop: &Desktop, text: &str| {
+                let label = desktop.window.query_by_label(text);
+                let place = label.unwrap_or_else(|| panic!("{width} {usage}: no {text}")).rect();
+                let window = desktop.window.ctx.content_rect();
+                assert!(window.contains_rect(place), "{width} {usage}: {place}");
+                assert!(place.width() >= 90.0, "{width} {usage}: {place} is too short to read");
+            };
+            if usage {
+                shell.sends(&mut desktop, Report::Limits(harness::statistics::reading(true)));
+            }
+            shell.sends(&mut desktop, Report::Unavailable(reason.into()));
+            says(&desktop, &format!("No statistics. {reason}"));
+            assert!(!desktop.shows("CPU"), "{width} {usage}: there never was a number");
+            assert_eq!(desktop.paints("Codex"), usage, "{width}: the limits do not depend on it");
+
+            shell.sends(&mut desktop, Report::Sample(sample(1)));
+            assert!(!desktop.shows(reason));
+            shell.sends(&mut desktop, Report::Unavailable(reason.into()));
+            says(&desktop, reason);
+            assert_eq!(desktop.paints("Codex"), usage);
+        }
+    }
+}
+
+#[test]
+fn charts_in_a_grid_have_numbers_that_can_be_read() {
+    let mut desktop = Desktop::new(with_usage());
+    let mut shells = vec![Shell::open(&mut desktop)];
+    desktop.click("Show charts");
+    for count in 1..=9 {
+        if count > 1 {
+            desktop.split();
+            shells.push(Shell::latest(&mut desktop));
+        }
+        for shell in &shells {
+            let longest = Sample { cpu: Some(1.0), network: Some(1023.0 * 1024.0), ..sample(1) };
+            shell.sends(&mut desktop, Report::Sample(longest));
+        }
+        let charts = desktop.window.query_all_by_label("Network").count();
+        assert!(charts >= count, "{charts} of {count} panes have charts");
+        for text in ["CPU", "Memory", "Disk", "Network", "%", " of ", "KB/s"] {
+            assert!(!desktop.cuts_off(text), "{text} with {count} panes");
+        }
+    }
+}
+
+#[test]
 fn a_real_forward_runs_from_its_button_until_the_tab_is_closed() {
     let service = Service::echo("");
     let server = Server::start(server::Options::default());
@@ -1298,6 +1353,12 @@ fn scenes() -> Vec<Scene> {
         ("usage-grid-4-charts", with_usage, |desktop| {
             grid(desktop, 4);
             desktop.click("Show charts");
+        }),
+        ("usage-grid-4-unavailable", with_usage, |desktop| {
+            grid(desktop, 4);
+            let reason = "They need a Linux server. This one is Darwin.";
+            let connect = Shell::latest(desktop).connect;
+            desktop.report(&connect, Progress::Metrics(Report::Unavailable(reason.into())));
         }),
         ("usage-grid-9", with_usage, |desktop| grid(desktop, 9)),
         ("usage-grid-9-charts", with_usage, |desktop| {

@@ -430,7 +430,9 @@ impl Panes {
             return;
         }
         statistics.enter(scene, tab);
-        let can_chart = height >= statistics::ROOM_FOR_CHARTS && statistics.can_chart();
+        let can_chart = height >= statistics::ROOM_FOR_CHARTS
+            && ui.available_width() >= statistics::WIDTH_FOR_CHARTS
+            && statistics.can_chart();
         let charts = can_chart.then_some(self.has_charts);
         let theme = tokens(ui.ctx());
         let margin = bar_margin(ui);

@@ -28,7 +28,13 @@ pub const CHARTS: f32 = 84.0;
 pub const ROOM_FOR_BAR: f32 = 150.0;
 /// The same for the charts, which need the bar too.
 pub const ROOM_FOR_CHARTS: f32 = ROOM_FOR_BAR + CHARTS;
+/// In a narrower pane, the numbers above the charts would be cut off.
+pub const WIDTH_FOR_CHARTS: f32 = 4.0 * 62.0 + 3.0 * BETWEEN_CHARTS + 8.0;
+const BETWEEN_CHARTS: f32 = 16.0;
 const CHART: f32 = 44.0;
+/// A narrower chart has its number below its name, and gives up height for that line.
+const NAME_AND_NUMBER: f32 = 236.0;
+const LOW_CHART: f32 = 28.0;
 const RING: f32 = 15.0;
 /// From here on, a bar has room for more than shares.
 const WIDE: f32 = 1000.0;
@@ -40,6 +46,8 @@ const ONE_LINE: f32 = 296.0;
 const ONE_LINE_AND_LIMITS: f32 = 640.0;
 /// Below this, nothing that someone could read fits beside the numbers.
 const NARROW: f32 = 60.0;
+/// What the start of a reason needs beside the numbers.
+const REASON: f32 = 160.0;
 /// Lines do not cross a longer pause than this, in seconds.
 const PAUSE: f32 = 5.0;
 /// The top of the network chart if there was hardly any traffic, in bytes per
@@ -196,7 +204,9 @@ impl Statistics {
     pub fn bar(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab, charts: Option<bool>) -> bool {
         let tools = self.limits.tools(scene, tab);
         let has_tools = !tools.is_empty();
-        let width = ui.available_width();
+        // The reason needs room beside the numbers.
+        let reason = if self.problem.is_some() { REASON } else { 0.0 };
+        let width = ui.available_width() - reason;
         let is_wide = width >= WIDE + if has_tools { 400.0 } else { 0.0 };
         let is_narrow = width < if has_tools { NETWORK_AND_LIMITS } else { NETWORK };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -214,12 +224,16 @@ impl Statistics {
                 self.ask(scene, tab.connection);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let is_small = match has_tools {
-                    true => ui.available_width() < ONE_LINE_AND_LIMITS,
-                    // Without any numbers there is only the reason.
-                    false => ui.available_width() < ONE_LINE && !has_nothing,
-                };
-                if is_small {
+                let one_line = if has_tools { ONE_LINE_AND_LIMITS } else { ONE_LINE };
+                if self.problem.is_some() && ui.available_width() < one_line + reason {
+                    // The reason matters more than shares that are missing or old.
+                    let width = limits::COLUMN * tools.len() as f32;
+                    let room = vec2(width.min(ui.available_width()), ui.available_height());
+                    ui.allocate_ui(room, |ui| self.limits.small(ui, scene, tab, None, &tools));
+                    self.about(ui, has_nothing);
+                    return;
+                }
+                if ui.available_width() < one_line {
                     toggle |= self.limits.small(ui, scene, tab, self.history.latest(), &tools);
                     return;
                 }
@@ -229,7 +243,8 @@ impl Statistics {
                     ui.add_space(6.0);
                 }
                 if has_tools {
-                    self.limits.gauges(ui, scene, tab, &tools);
+                    let room = ui.available_size() - vec2(reason, 0.0);
+                    ui.allocate_ui(room, |ui| self.limits.gauges(ui, scene, tab, &tools));
                 }
                 if ui.available_width() >= NARROW {
                     self.about(ui, has_nothing);
@@ -284,7 +299,7 @@ impl Statistics {
 
     /// Shows the last minutes, one chart beside the other.
     pub fn charts(&self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing = vec2(16.0, 2.0);
+        ui.spacing_mut().item_spacing = vec2(BETWEEN_CHARTS, 2.0);
         ui.columns(Measure::ALL.len(), |columns| {
             for (column, measure) in columns.iter_mut().zip(Measure::ALL) {
                 self.chart(column, measure);
@@ -303,24 +318,31 @@ impl Statistics {
         let highest = values.iter().filter_map(|(_, value)| *value).fold(0.0, f32::max);
         let top = if measure == Measure::Network { highest.max(QUIET) } else { 1.0 };
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(measure.name()).size(12.5).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let usage = self.history.latest().and_then(|sample| measure.usage(sample));
-                let text = match (now, usage) {
-                    (None, _) if values.is_empty() => return,
-                    (None, _) => "Not known".to_owned(),
-                    (Some(_), Some(usage)) => used(usage),
-                    (Some(now), None) if measure == Measure::Network => {
-                        format!("{} · at most {}", measure.written(now), measure.written(highest))
-                    }
-                    (Some(now), None) => measure.written(now),
-                };
-                let text = RichText::new(text).size(12.5).color(theme.muted_foreground);
-                ui.add(Label::new(text).truncate());
+        let is_narrow = ui.available_width() < NAME_AND_NUMBER;
+        let usage = self.history.latest().and_then(|sample| measure.usage(sample));
+        let text = match (now, usage) {
+            (None, _) if values.is_empty() => String::new(),
+            (None, _) => "Not known".to_owned(),
+            (Some(now), _) if is_narrow => measure.written(now),
+            (Some(_), Some(usage)) => used(usage),
+            (Some(now), None) if measure == Measure::Network => {
+                format!("{} · at most {}", measure.written(now), measure.written(highest))
+            }
+            (Some(now), None) => measure.written(now),
+        };
+        let name = Label::new(RichText::new(measure.name()).size(12.5).strong());
+        let number = RichText::new(text).size(12.5).color(theme.muted_foreground);
+        let number = Label::new(number).truncate();
+        if is_narrow {
+            ui.add(name);
+            ui.add(number);
+        } else {
+            ui.horizontal(|ui| {
+                ui.add(name);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(number));
             });
-        });
-        let size = vec2(ui.available_width(), CHART);
+        }
+        let size = vec2(ui.available_width(), if is_narrow { LOW_CHART } else { CHART });
         let (area, response) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(area, 4.0, theme.secondary.background);
         for line in lines(&values, area.shrink(2.0), top) {

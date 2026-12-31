@@ -545,6 +545,11 @@ impl Desktop {
         paints(self.window.output(), text)
     }
 
+    /// Whether a text that contains this is painted, but not all of it.
+    pub fn cuts_off(&self, text: &str) -> bool {
+        any_text(self.window.output(), |galley| galley.elided && galley.text().contains(text))
+    }
+
     /// Where the pictures of a terminal are painted, and which part of each that is.
     pub fn painted_pictures(&self) -> Vec<(egui::Rect, egui::Rect)> {
         let shapes = self.window.output().shapes.iter();
@@ -1225,12 +1230,16 @@ impl Child {
 }
 
 fn paints(output: &egui::FullOutput, text: &str) -> bool {
-    fn holds(shape: &egui::Shape, text: &str) -> bool {
+    any_text(output, |galley| galley.text().contains(text))
+}
+
+fn any_text(output: &egui::FullOutput, is_it: impl Fn(&egui::Galley) -> bool) -> bool {
+    fn holds(shape: &egui::Shape, is_it: &impl Fn(&egui::Galley) -> bool) -> bool {
         match shape {
-            egui::Shape::Text(shape) => shape.galley.text().contains(text),
-            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, text)),
+            egui::Shape::Text(shape) => is_it(&shape.galley),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, is_it)),
             _ => false,
         }
     }
-    output.shapes.iter().any(|clipped| holds(&clipped.shape, text))
+    output.shapes.iter().any(|clipped| holds(&clipped.shape, &is_it))
 }

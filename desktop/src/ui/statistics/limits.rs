@@ -18,7 +18,7 @@ use crate::ui::{Action, Scene, settings, widgets};
 use crate::workspace::{ConnectionId, Tab};
 
 /// What the longest number of a column needs when its name is above it.
-const COLUMN: f32 = 48.0;
+pub(super) const COLUMN: f32 = 48.0;
 const PLANS: &str = "Claude Code reports limits only on paid Claude plans such as Pro and Max, \
                      and only after its first answer.";
 
