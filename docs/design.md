@@ -49,7 +49,7 @@ The decisions behind the app: what it does in the cases that are not obvious, an
 
 ## Pictures in the terminal
 
-- **A click on the path of a picture opens it**, in a terminal on this computer and in an SSH session. It works like a click on a link, also in programs that use the mouse. A double click selects the path instead. It needs nothing from the program or the server, except SFTP in an SSH session.
+- **A click on the path of a picture opens it**, in a terminal on this computer and in an SSH session. It works like a click on a link, also in programs that use the mouse. A double click selects the word there, as anywhere in a terminal. It needs nothing from the program or the server, except SFTP in an SSH session.
 - RuneDesk shows PNG, JPEG, GIF, WebP and BMP files of up to 32 MiB. An animation stands still. The same pictures open from the files, too.
 - A path can be a whole one, start with `~`, or start in the folder of the program that has the keyboard. Where a Linux server does not tell that folder, the one that the shell reports counts, and then the home folder. On this computer it is the first folder that has the file: the one that the shell reports or that the usual prompt of PowerShell shows, and then those that the programs in the terminal are in. PowerShell with a prompt of its own has to report its folder with OSC 7, because the system does not know it.
 - A path with spaces has to be in quotes, unless it starts with the letter of a drive. Where it is not clear if the words in front belong to a path, as in `C:\out as plot.png`, the longer one counts if it is there. A path that a program breaks into several lines only works if each line is full.

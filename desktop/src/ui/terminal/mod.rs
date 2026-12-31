@@ -44,7 +44,7 @@ pub struct View {
     /// A click on a link that the program has not heard of. It only does if this turns out
     /// to be a drag.
     on_link: Option<LinkClick>,
-    /// The path of a picture that was clicked, and when. A second click selects the path, so
+    /// The path of a picture that was clicked, and when. A second click selects a word, so
     /// the picture only opens once it is too late for one.
     clicked_picture: Option<(Link, f64)>,
     selecting: bool,

@@ -1976,7 +1976,7 @@ fn a_click_on_the_path_of_a_picture_shows_it() {
 }
 
 #[test]
-fn a_double_click_on_the_path_of_a_picture_selects_it() {
+fn a_double_click_on_the_path_of_a_picture_does_not_open_it() {
     let mut desktop = Desktop::new(shared());
     let connect = desktop.open("web-a");
     desktop.print(&connect, "Saved to plot.png now");
