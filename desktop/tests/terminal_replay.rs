@@ -52,6 +52,21 @@ fn output_cut_at_any_byte_looks_the_same() {
 }
 
 #[test]
+fn the_cursor_is_at_the_start_of_a_wide_character() {
+    let cursor = |output: &str| {
+        let mut terminal = terminal();
+        terminal.feed(output.as_bytes());
+        terminal.screen().cursor.map(|cursor| (cursor.line, cursor.column))
+    };
+    assert_eq!(cursor("a東\x1b[1;3H"), Some((0, 1)));
+    for line in 1..=2 {
+        // Deleting one cell leaves the second half alone at the edge.
+        let half = format!("\x1b[{line};1H東\x1b[{line};1H\x1b[P");
+        assert_eq!(cursor(&half), Some((line - 1, 0)));
+    }
+}
+
+#[test]
 fn a_cell_keeps_its_styles_and_width() {
     let mut terminal = terminal();
     terminal.feed("\x1b[1;3;9;4:3;58;2;9;8;7;31mx\x1b[0m東\x1b[7my\x1b[0;8mz".as_bytes());

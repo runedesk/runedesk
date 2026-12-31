@@ -5,7 +5,7 @@ use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{point_to_viewport, viewport_to_point};
+use alacritty_terminal::term::{TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::vte::ansi::CursorShape;
 
 use super::colors::{self, Rgb};
@@ -81,15 +81,22 @@ pub struct Screen {
     pub pictures: Vec<Slice>,
 }
 
+/// Where the cursor is drawn: from the start of a wide character, also while it is on the
+/// second half. `Term::renderable_content` would say the same, but it counts past the left
+/// edge if only the second half is left there.
+fn under_cursor<T>(term: &Term<T>) -> Point {
+    let Point { line, column } = term.grid().cursor.point;
+    let is_half = term.grid()[line][column].flags.contains(Flags::WIDE_CHAR_SPACER);
+    Point::new(line, Column(column.0.saturating_sub(is_half.into())))
+}
+
 impl Screen {
     pub(super) fn of<T: EventListener>(
         term: &Term<T>,
         search: Option<&mut Search>,
         pictures: &Pictures,
     ) -> Self {
-        let columns = term.columns();
-        let content = term.renderable_content();
-        let offset = content.display_offset;
+        let (columns, offset) = (term.columns(), term.grid().display_offset());
         let (matches, current) = match search {
             Some(search) => {
                 let last = Point::new(term.screen_lines() - 1, Column(columns - 1));
@@ -103,7 +110,7 @@ impl Screen {
             let next = matches.partition_point(|found| *found.end() < point);
             matches.get(next).is_some_and(|found| found.contains(&point))
         };
-        let selection = content.selection;
+        let selection = term.selection.as_ref().and_then(|selection| selection.to_range(term));
         let mark = |point: Point| {
             if selection.is_some_and(|selection| selection.contains(point)) {
                 Mark::Selected
@@ -115,7 +122,7 @@ impl Screen {
                 Mark::None
             }
         };
-        let cells = content.display_iter.map(|indexed| {
+        let cells = term.grid().display_iter().map(|indexed| {
             let cell = indexed.cell;
             let flags = cell.flags;
             let (color, background) = colors::of_cell(term, cell.fg, cell.bg, flags);
@@ -142,12 +149,12 @@ impl Screen {
             }
         });
         let cells = cells.collect();
-        let at = point_to_viewport(offset, content.cursor.point);
+        let at = point_to_viewport(offset, under_cursor(term));
         let at = at.filter(|at| at.line < term.screen_lines());
-        let cursor = at.filter(|_| content.cursor.shape != CursorShape::Hidden).map(|at| Cursor {
+        let cursor = at.filter(|_| term.mode().contains(TermMode::SHOW_CURSOR)).map(|at| Cursor {
             column: at.column.0,
             line: at.line,
-            shape: content.cursor.shape,
+            shape: term.cursor_style().shape,
             blinking: term.cursor_style().blinking,
             color: colors::current(term, colors::CURSOR_INDEX),
         });
