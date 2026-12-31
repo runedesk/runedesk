@@ -5,7 +5,7 @@ mod server;
 
 use std::time::Duration;
 
-use egui::{Key, Modifiers, Role, Vec2, pos2};
+use egui::{Key, Modifiers, Rect, Role, Vec2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use harness::statistics::{sample, with_usage};
 use harness::{CTRL, Desktop, Options, Scene};
@@ -976,15 +976,54 @@ fn statistics_are_collected_only_while_someone_looks() {
     assert!(shell.asked(&desktop).metrics.is_empty(), "someone still sees that half");
     right.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.21), ..sample(1) }));
     shell.sends(&mut desktop, Report::Sample(Sample { cpu: Some(0.43), ..sample(2) }));
-    assert!(desktop.paints("21%") && !desktop.paints("43%"), "that is the other half");
+    assert!(desktop.paints("21%") && desktop.paints("43%"), "each half has its own bar");
     click_terminal(&mut desktop);
-    assert!(desktop.paints("43%") && !desktop.paints("21%"));
+    assert!(desktop.paints("21%") && desktop.paints("43%"));
 
     desktop.click("Sessions");
     desktop.press_with(Modifiers::CTRL, Key::Tab);
     for half in [&shell, &right] {
         assert_eq!(half.asked(&desktop).metrics, [false, true], "both are back");
     }
+}
+
+#[test]
+fn each_session_in_a_grid_has_its_own_limits_and_opens_their_window() {
+    let mut desktop = Desktop::new(with_usage());
+    let left = Shell::open(&mut desktop);
+    desktop.split();
+    let right = Shell::latest(&mut desktop);
+    let now = harness::NOW / 1000;
+    for (shell, percent) in [(&left, 18.0), (&right, 73.0)] {
+        assert_eq!(shell.asked(&desktop).usage, [UsageOrder::Start]);
+        let codex = Limits {
+            measured: now,
+            five_hours: Some(Limit { percent, reset: now + 900 }),
+            week: None,
+        };
+        let claude = Claude::Installed(Limits::default());
+        let reading = Reading { codex, claude, ..Reading::default() };
+        shell.sends(&mut desktop, Report::Sample(sample(1)));
+        shell.sends(&mut desktop, Report::Limits(reading));
+    }
+    let place = |desktop: &Desktop, text| desktop.window.get_by_label_contains(text).rect();
+    let [first, second] = ["18%", "73%"].map(|text| place(&desktop, text));
+    assert!(first.right() < 720.0 && second.left() > 720.0, "{first} {second}");
+
+    // The right one is in front. A screen reader clicks without pressing first.
+    let codex = desktop.window.query_all_by_label("Codex");
+    codex.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click_accesskit();
+    desktop.window.run_ok();
+    assert!(desktop.paints("Codex usage") && desktop.paints("18.0% used"));
+    desktop.click("Close");
+    desktop.type_text("l");
+    assert_eq!(left.asked(&desktop).keys, "l", "that session is in front now");
+    desktop.click_at(second.center(), 1);
+    desktop.window.run_ok();
+    assert!(desktop.paints("Codex usage") && desktop.paints("73.0% used"));
+    desktop.click("Close");
+    desktop.type_text("r");
+    assert_eq!(right.asked(&desktop).keys, "r");
 }
 
 #[test]
@@ -1049,21 +1088,38 @@ fn a_peak_that_is_not_in_the_chart_does_not_flatten_it() {
 #[test]
 fn a_small_window_has_room_for_all_numbers() {
     let mut desktop = Desktop::new(Options { size: Vec2::new(720.0, 480.0), ..Options::default() });
+    let fill = |desktop: &mut Desktop, shell: &Shell| {
+        let name = "Linux 5.15.167.4-microsoft-standard-WSL2-with-a-custom-name";
+        shell.sends(desktop, Report::System(name.into()));
+        let longest = Sample { cpu: Some(1.0), network: Some(1023.0 * 1024.0), ..sample(1) };
+        shell.sends(desktop, Report::Sample(longest));
+    };
+    let fits = |desktop: &Desktop, texts: &[&str], pane: Rect| {
+        let inside = |text: &&str| {
+            let nodes = desktop.window.query_all_by_label(text).map(|node| node.rect());
+            let mut nodes = nodes.filter(|rect| pane.contains(rect.center()));
+            nodes.next().unwrap_or_else(|| panic!("no {text} in {pane}"))
+        };
+        let numbers: Vec<_> = texts.iter().map(inside).collect();
+        for pair in numbers.windows(2) {
+            assert!(pair[0].right() < pair[1].left(), "{} runs into {}", pair[0], pair[1]);
+        }
+        assert!(numbers.iter().all(|number| pane.contains_rect(*number)), "{numbers:?} {pane}");
+    };
     let shell = Shell::open(&mut desktop);
+    fill(&mut desktop, &shell);
+    let window = desktop.window.ctx.content_rect();
+    fits(&desktop, &["100%", "33%", "87%", "1023 KB/s", "Show charts"], window);
+
+    // Half of it has no room for the network, which the charts have too.
     desktop.split();
     let right = Shell::latest(&mut desktop);
-    let name = "Linux 5.15.167.4-microsoft-standard-WSL2-with-a-custom-name";
-    right.sends(&mut desktop, Report::System(name.into()));
-    let longest = Sample { cpu: Some(1.0), network: Some(1023.0 * 1024.0), ..sample(1) };
-    right.sends(&mut desktop, Report::Sample(longest));
-    drop(shell);
-    let place = |text| desktop.window.get_by_label(text).rect();
-    let numbers = ["100%", "33%", "87%", "1023 KB/s", "Show charts"].map(place);
-    for pair in numbers.windows(2) {
-        assert!(pair[0].right() < pair[1].left(), "{} runs into {}", pair[0], pair[1]);
+    fill(&mut desktop, &right);
+    let middle = window.center().x;
+    for half in [window.with_max_x(middle), window.with_min_x(middle)] {
+        fits(&desktop, &["100%", "33%", "87%", "Show charts"], half);
     }
-    let window = desktop.window.ctx.content_rect();
-    assert!(window.contains_rect(numbers[4]), "{}", numbers[4]);
+    assert!(!desktop.shows("1023 KB/s"));
 }
 
 #[test]
@@ -1221,7 +1277,42 @@ fn scenes() -> Vec<Scene> {
         let connect = desktop.connects().pop().unwrap();
         desktop.report(&connect, Progress::Metrics(Report::Limits(reading)));
     }
+    /// Several sessions in one tab, each with its own numbers.
+    fn grid(desktop: &mut Desktop, count: usize) {
+        usage(desktop, true);
+        for _ in 1..count {
+            desktop.split();
+            let connect = Shell::latest(desktop).connect;
+            desktop.print(&connect, "\x1b[1;32mdev@build\x1b[0m:\x1b[1;34m~\x1b[0m$ ");
+            for second in 0..60 {
+                desktop.skip(Duration::from_secs(1));
+                desktop.report(&connect, Progress::Metrics(Report::Sample(sample(second))));
+            }
+            let reading = harness::statistics::reading(true);
+            desktop.report(&connect, Progress::Metrics(Report::Limits(reading)));
+        }
+    }
     vec![
+        ("usage-grid-2", with_usage, |desktop| grid(desktop, 2)),
+        ("usage-grid-4", with_usage, |desktop| grid(desktop, 4)),
+        ("usage-grid-4-charts", with_usage, |desktop| {
+            grid(desktop, 4);
+            desktop.click("Show charts");
+        }),
+        ("usage-grid-9", with_usage, |desktop| grid(desktop, 9)),
+        ("usage-grid-9-charts", with_usage, |desktop| {
+            grid(desktop, 9);
+            desktop.click("Show charts");
+        }),
+        ("usage-grid-16", with_usage, |desktop| grid(desktop, 16)),
+        ("statistics-grid-9", light, |desktop| {
+            statistics(desktop);
+            for _ in 1..9 {
+                desktop.split();
+                let connect = Shell::latest(desktop).connect;
+                desktop.report(&connect, Progress::Metrics(Report::Sample(sample(30))));
+            }
+        }),
         ("usage", with_usage, |desktop| usage(desktop, true)),
         ("usage-tooltip", with_usage, |desktop| {
             usage(desktop, true);

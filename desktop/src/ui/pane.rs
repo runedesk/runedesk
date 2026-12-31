@@ -355,8 +355,9 @@ impl Panes {
             for tab in panes {
                 self.statistics(tab.id).leave(scene);
             }
-        } else if !phone::is_typing(ui.ctx()) {
-            self.show_statistics(ui, scene, panes, front);
+        } else if panes.len() == 1 {
+            // It also goes below the drawer.
+            self.show_statistics(ui, scene, front);
         }
         if let Some(tool) = shown {
             self.drawers.extend(panes.iter().map(|tab| (tab.id, tool)));
@@ -390,35 +391,57 @@ impl Panes {
             ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
             let in_front = tab.id == active;
             let tools = Tools { shown: shown.filter(|_| in_front), by_key };
-            self.pane(ui, scene, tab, rect, in_front, tools);
+            let rest = match panes.len() {
+                1 => rect,
+                _ => self.statistics_in_pane(ui, scene, tab, rect),
+            };
+            self.pane(ui, scene, tab, rest, in_front, tools);
             super::strip::over_pane(ui, scene, tab.id, rect, tall);
         }
     }
 
-    /// Ask all visible servers so the numbers are there when the keyboard moves.
-    fn show_statistics(&mut self, ui: &mut Ui, scene: &mut Scene, panes: &[Tab], front: &Tab) {
-        let mut show = false;
-        for tab in panes {
-            if has_statistics(scene, tab) {
-                self.statistics(tab.id).enter(scene, tab);
-                show = true;
-            }
-        }
-        if !show {
+    /// Returns what is left of the pane.
+    fn statistics_in_pane(
+        &mut self,
+        ui: &mut Ui,
+        scene: &mut Scene,
+        tab: &Tab,
+        area: Rect,
+    ) -> Rect {
+        let id = Id::unique("pane-statistics").with(tab.id);
+        let shown = ui.scope_builder(UiBuilder::new().scope_id(id).max_rect(area), |ui| {
+            ui.set_clip_rect(area.intersect(ui.clip_rect()));
+            self.show_statistics(ui, scene, tab);
+            ui.available_rect_before_wrap()
+        });
+        shown.inner
+    }
+
+    /// The height must not depend on which pane is in front. Otherwise moving the keyboard
+    /// would resize terminals.
+    fn show_statistics(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab) {
+        if !has_statistics(scene, tab) || phone::is_typing(ui.ctx()) {
             return;
         }
-        let statistics = &mut self.panes.entry(front.id).or_default().statistics;
-        let grid = panes.len() > 1;
+        let statistics = &mut self.panes.entry(tab.id).or_default().statistics;
+        let height = ui.available_height();
+        if height < statistics::ROOM_FOR_BAR {
+            statistics.leave(scene);
+            return;
+        }
+        statistics.enter(scene, tab);
+        let can_chart = height >= statistics::ROOM_FOR_CHARTS && statistics.can_chart();
+        let charts = can_chart.then_some(self.has_charts);
         let theme = tokens(ui.ctx());
+        let margin = bar_margin(ui);
         let panel = |id: &'static str, height: f32| {
-            let margin = egui::Margin { left: 14, right: 8, top: 0, bottom: 0 };
             let frame = egui::Frame::new().fill(theme.background).inner_margin(margin);
             egui::Panel::bottom(id).exact_size(height).show_separator_line(false).frame(frame)
         };
         let bar = panel("statistics", statistics::BAR)
-            .show(ui, |ui| statistics.bar(ui, scene, front, grid, self.has_charts));
+            .show(ui, |ui| statistics.bar(ui, scene, tab, charts));
         let mut top = bar.response.rect;
-        if self.has_charts && statistics.can_chart(grid) {
+        if charts == Some(true) {
             let charts = panel("charts", statistics::CHARTS).show(ui, |ui| {
                 ui.add_space(6.0);
                 statistics.charts(ui);
@@ -527,6 +550,15 @@ impl Panes {
             }
             pane.forwards.dialogs(ctx, scene, target.tab);
         }
+    }
+}
+
+/// The same for the bars above and below a session, so both begin at the same place.
+fn bar_margin(ui: &Ui) -> egui::Margin {
+    if ui.available_width() < WIDE {
+        egui::Margin::symmetric(4, 0)
+    } else {
+        egui::Margin { left: 14, right: 8, top: 0, bottom: 0 }
     }
 }
 
@@ -761,11 +793,7 @@ impl Pane {
         let Target { tab, terminal } = target;
         let theme = tokens(ui.ctx());
         let grid = scene.workspace.grid(tab.id).unwrap().panes().len() > 1;
-        let margin = if ui.available_width() < WIDE {
-            egui::Margin::symmetric(4, 0)
-        } else {
-            egui::Margin { left: 14, right: 8, top: 0, bottom: 0 }
-        };
+        let margin = bar_margin(ui);
         let fill = if grid && in_front {
             theme.background.lerp_to_gamma(theme.primary.background, 0.10)
         } else {

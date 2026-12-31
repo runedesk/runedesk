@@ -24,10 +24,20 @@ use crate::workspace::{ConnectionId, Tab, TabState};
 pub const BAR: f32 = 34.0;
 /// The charts with their names.
 pub const CHARTS: f32 = 84.0;
+/// A lower pane keeps all of its room for the terminal and the buttons above it.
+pub const ROOM_FOR_BAR: f32 = 150.0;
+/// The same for the charts, which need the bar too.
+pub const ROOM_FOR_CHARTS: f32 = ROOM_FOR_BAR + CHARTS;
 const CHART: f32 = 44.0;
 const RING: f32 = 15.0;
 /// From here on, a bar has room for more than shares.
 const WIDE: f32 = 1000.0;
+/// Below this, the network does not fit beside the shares, or beside the limits of accounts.
+const NETWORK: f32 = 578.0;
+const NETWORK_AND_LIMITS: f32 = 960.0;
+/// Below this, the names have to go above the shares, without and with the limits of accounts.
+const ONE_LINE: f32 = 296.0;
+const ONE_LINE_AND_LIMITS: f32 = 640.0;
 /// Below this, nothing that someone could read fits beside the numbers.
 const NARROW: f32 = 60.0;
 /// Lines do not cross a longer pause than this, in seconds.
@@ -177,32 +187,24 @@ impl Statistics {
         self.problem.is_some() && self.history.latest().is_none()
     }
 
-    /// In a grid the charts keep their place even on a pane without numbers.
-    pub fn can_chart(&self, grid: bool) -> bool {
-        grid || !self.has_nothing()
+    pub fn can_chart(&self) -> bool {
+        !self.has_nothing()
     }
 
-    /// Shows the latest numbers in one line. Returns whether someone wants to
-    /// see or hide the charts.
-    pub fn bar(
-        &mut self,
-        ui: &mut Ui,
-        scene: &mut Scene,
-        tab: &Tab,
-        grid: bool,
-        has_charts: bool,
-    ) -> bool {
+    /// Shows the latest numbers in one line. `charts` says whether they are shown, or
+    /// nothing if they cannot be. Returns whether someone wants to see or hide them.
+    pub fn bar(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab, charts: Option<bool>) -> bool {
         let tools = self.limits.tools(scene, tab);
         let has_tools = !tools.is_empty();
         let width = ui.available_width();
         let is_wide = width >= WIDE + if has_tools { 400.0 } else { 0.0 };
-        let is_narrow = scene.is_narrow || (has_tools && width < 960.0);
+        let is_narrow = width < if has_tools { NETWORK_AND_LIMITS } else { NETWORK };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_nothing = self.has_nothing();
             let mut toggle = false;
-            if self.can_chart(grid) {
-                let (icon, name) = match has_charts {
+            if let Some(is_shown) = charts {
+                let (icon, name) = match is_shown {
                     true => (Icon::ChevronDown, "Hide charts"),
                     false => (Icon::ChevronUp, "Show charts"),
                 };
@@ -212,42 +214,36 @@ impl Statistics {
                 self.ask(scene, tab.connection);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if has_tools && ui.available_width() < 640.0 {
-                    toggle |= self.limits.small(ui, scene, self.history.latest(), &tools);
-                    return;
-                }
-                if grid && (!has_tools || width >= 1160.0) {
-                    ui.scope(|ui| {
-                        ui.set_max_width(160.0);
-                        let name = RichText::new(&tab.session.fields.name).size(12.5).strong();
-                        ui.add(Label::new(name).truncate());
-                    });
-                    ui.add_space(6.0);
-                }
-                if !has_statistics(scene, tab) {
-                    widgets::note(ui, "No statistics for this session.");
+                let is_small = match has_tools {
+                    true => ui.available_width() < ONE_LINE_AND_LIMITS,
+                    // Without any numbers there is only the reason.
+                    false => ui.available_width() < ONE_LINE && !has_nothing,
+                };
+                if is_small {
+                    toggle |= self.limits.small(ui, scene, tab, self.history.latest(), &tools);
                     return;
                 }
                 if !has_nothing {
-                    toggle |= self.gauges(ui, is_wide, is_narrow);
+                    let sense = if charts.is_some() { Sense::CLICK } else { Sense::hover() };
+                    toggle |= self.gauges(ui, sense, is_wide, is_narrow);
                     ui.add_space(6.0);
                 }
                 if has_tools {
-                    self.limits.gauges(ui, scene, &tools);
+                    self.limits.gauges(ui, scene, tab, &tools);
                 }
                 if ui.available_width() >= NARROW {
                     self.about(ui, has_nothing);
                 }
             });
-            toggle
+            toggle && charts.is_some()
         })
         .inner
     }
 
     /// Returns whether someone clicked them, which is easier than the button.
-    fn gauges(&self, ui: &mut Ui, is_wide: bool, is_narrow: bool) -> bool {
+    fn gauges(&self, ui: &mut Ui, sense: Sense, is_wide: bool, is_narrow: bool) -> bool {
         // Not for the keyboard, because the button already is.
-        let builder = UiBuilder::new().sense(Sense::CLICK);
+        let builder = UiBuilder::new().sense(sense);
         let gauges = ui.scope_builder(builder, |ui| {
             let background = ui.painter().add(Shape::Noop);
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -257,7 +253,7 @@ impl Statistics {
                 gauge(ui, measure, self.history.latest(), is_wide);
                 ui.add_space(13.0);
             }
-            if ui.response().hovered() {
+            if sense.senses_click() && ui.response().hovered() {
                 let area = ui.min_rect().expand2(vec2(4.0, 3.0));
                 let color = tokens(ui.ctx()).secondary.background;
                 ui.painter().set(background, Shape::rect_filled(area, 5.0, color));

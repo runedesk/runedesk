@@ -17,6 +17,8 @@ use crate::runtime::Input;
 use crate::ui::{Action, Scene, settings, widgets};
 use crate::workspace::{ConnectionId, Tab};
 
+/// What the longest number of a column needs when its name is above it.
+const COLUMN: f32 = 48.0;
 const PLANS: &str = "Claude Code reports limits only on paid Claude plans such as Pro and Max, \
                      and only after its first answer.";
 
@@ -215,7 +217,14 @@ impl Bar {
         }
     }
 
-    pub(super) fn gauges(&mut self, ui: &mut Ui, scene: &Scene, tools: &[Gauge]) {
+    /// Only the pane in front shows its window. A screen reader clicks without the press
+    /// that brings a pane to the front.
+    fn open(&mut self, scene: &mut Scene, tab: &Tab, gauge: &Gauge) {
+        self.page = Some(gauge.open());
+        scene.actions.push(Action::Focus(tab.id));
+    }
+
+    pub(super) fn gauges(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab, tools: &[Gauge]) {
         let both = ui.available_width() >= 222.0 * tools.len() as f32;
         for gauge in tools {
             let theme = tokens(ui.ctx());
@@ -256,25 +265,32 @@ impl Bar {
                 clicked
             });
             if enabled && (group.inner || group.response.clicked()) {
-                self.page = Some(gauge.open());
+                self.open(scene, tab, gauge);
             }
             gauge.tooltip(group.response, scene);
             ui.add_space(6.0);
         }
     }
 
-    /// Two short lines leave room for all five shares, even on a phone.
+    /// Two short lines leave room for all five shares, even on a phone. In a narrower pane
+    /// the limits come first.
     pub(super) fn small(
         &mut self,
         ui: &mut Ui,
-        scene: &Scene,
+        scene: &mut Scene,
+        tab: &Tab,
         sample: Option<&Sample>,
         tools: &[Gauge],
     ) -> bool {
         let theme = tokens(ui.ctx());
         ui.spacing_mut().item_spacing.x = 0.0;
-        let width = ui.available_width() / (3 + tools.len()) as f32;
+        let columns = (ui.available_width() / COLUMN) as usize;
+        let measures = [Measure::Cpu, Measure::Memory, Measure::Disk]
+            .into_iter()
+            .take(columns.saturating_sub(tools.len()));
+        let width = ui.available_width() / (measures.len() + tools.len()).max(1) as f32;
         let now = scene.now / 1000;
+        let waiting = self.waiting;
         let mut paint =
             |name: &str, share: Option<f32>, measure: Measure, old: bool, tool: Option<&Gauge>| {
                 let sense = if tool.is_some() { Sense::click() } else { Sense::CLICK };
@@ -283,7 +299,7 @@ impl Bar {
                 let label = if old { format!("{value} old") } else { value };
                 let role = if tool.is_some() { Role::Button } else { Role::Label };
                 let bottom = match tool {
-                    Some(gauge) if !gauge.enabled(self.waiting) => "…",
+                    Some(gauge) if !gauge.enabled(waiting) => "…",
                     Some(gauge) if gauge.offer => "Set up",
                     _ => &label,
                 };
@@ -314,15 +330,15 @@ impl Bar {
                 response
             };
         let mut toggle = false;
-        for measure in [Measure::Cpu, Measure::Memory, Measure::Disk] {
+        for measure in measures {
             let share = sample.and_then(|s| measure.value(s));
             toggle |= paint(measure.name(), share, measure, false, None).clicked();
         }
         for gauge in tools {
             let share = gauge.limits.fullest().map(|limit| limit.percent / 100.0);
             let response = paint(gauge.name(), share, Measure::Memory, gauge.old(now), Some(gauge));
-            if response.clicked() && gauge.enabled(self.waiting) {
-                self.page = Some(gauge.open());
+            if response.clicked() && gauge.enabled(waiting) {
+                self.open(scene, tab, gauge);
             }
             gauge.tooltip(response, scene);
         }

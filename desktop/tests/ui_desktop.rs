@@ -12,6 +12,7 @@ use egui::{
     Color32, ColorImage, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2,
     pos2, vec2,
 };
+use egui_kittest::kittest::Queryable;
 use harness::{CTRL, Desktop, LOCKED, NOW, Options, at_server, described};
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use runedesk::model::{SessionFields, TrustedKey};
@@ -1128,11 +1129,8 @@ fn changing_panes_never_resizes_the_grid() {
     }
     let check = |desktop: &Desktop, name: &str| {
         assert!(desktop.paints(&format!("Files · {name}")), "{name}");
-        assert!(desktop.shows("Hide charts"));
-        assert_eq!(
-            desktop.shows("No statistics for this session."),
-            !matches!(name, "build" | "Local terminal")
-        );
+        let bars = desktop.window.query_all_by_label("Hide charts").count();
+        assert_eq!(bars, 2, "only the terminals have statistics");
         assert_eq!(desktop.shows("This session has no files."), name != "build");
         assert_eq!(areas(desktop), initial);
         assert_eq!(shell.terminal.lock().size(), shell_size);

@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use egui::os::OperatingSystem;
-use egui::{Event as Input_, Key, Modifiers, Vec2, vec2};
+use egui::{Event as Input_, Key, Modifiers, Rect, Vec2, vec2};
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use harness::{CTRL, Desktop, LOCKED, NOW, Options, Scene, listed};
 use runedesk::files::{Answer, Contents, Order, RemotePath, Work};
@@ -2517,6 +2517,20 @@ fn sixteen_terminals_still_have_their_own_buttons_and_cells() {
             .map(|node| node.rect())
             .collect();
         assert_eq!(panes.len(), 16);
+        let bars: Vec<_> =
+            desktop.window.query_all_by_label_contains("CPU").map(|bar| bar.rect()).collect();
+        let has_bars = size.y > 400.0;
+        assert_eq!(bars.len(), if has_bars { 16 } else { 0 }, "low terminals need the room");
+        if has_bars {
+            for pane in &panes {
+                let below = |bar: &&Rect| {
+                    (0.0..34.0).contains(&(bar.top() - pane.bottom()))
+                        && pane.x_range().contains(bar.left())
+                        && pane.x_range().contains(bar.right())
+                };
+                assert_eq!(bars.iter().filter(below).count(), 1, "{pane:?}");
+            }
+        }
         for pane in panes {
             let bar = pane.with_max_y(pane.top()).with_min_y(pane.top() - 34.0);
             let buttons: Vec<_> = desktop
@@ -2538,6 +2552,11 @@ fn sixteen_terminals_still_have_their_own_buttons_and_cells() {
         for connect in desktop.connects() {
             let size = connect.terminal.lock().size();
             assert!(size.columns > 0 && size.lines > 0);
+            let asked = desktop.inputs(&connect).into_iter().filter_map(|input| match input {
+                Input::Metrics(wanted) => Some(wanted),
+                _ => None,
+            });
+            assert_eq!(asked.collect::<Vec<_>>(), [has_bars], "only what someone can see");
         }
     }
 }

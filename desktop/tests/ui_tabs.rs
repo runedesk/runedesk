@@ -371,12 +371,24 @@ fn both_terminals_in_a_grid_keep_counting_when_the_keyboard_moves() {
         assert!(desktop.inputs(terminal).iter().any(|order| matches!(order, Input::Metrics(true))));
         desktop.report(terminal, Progress::Metrics(Report::System(system.into())));
     }
+    let both = |desktop: &Desktop| {
+        assert!(desktop.paints("Linux 6.8") && desktop.paints("Windows 11 (26300)"));
+        assert_eq!(desktop.window.query_all_by_label("Hide charts").count(), 2);
+        for name in ["Terminal, build", "Terminal, Local terminal"] {
+            let terminal = desktop.place(name);
+            let bars = desktop.window.query_all_by_label("Hide charts").map(|bar| bar.rect());
+            let below = |bar: &Rect| {
+                bar.top() >= terminal.bottom() && terminal.x_range().contains(bar.center().x)
+            };
+            assert_eq!(bars.filter(below).count(), 1, "{name} has a bar of its own");
+        }
+    };
     desktop.click("Show charts");
-    assert!(desktop.paints("Windows 11 (26300)"));
+    both(&desktop);
     let here = desktop.place("Terminal, build").center();
     desktop.click_at(here, 1);
     desktop.window.run_ok();
-    assert!(desktop.paints("Linux 6.8") && desktop.shows("Hide charts"));
+    both(&desktop);
     for terminal in [&local, &ssh] {
         assert!(!desktop.inputs(terminal).iter().any(|order| matches!(order, Input::Metrics(_))));
     }
