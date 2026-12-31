@@ -19,6 +19,8 @@ use crate::workspace::{ConnectionId, Tab};
 
 /// What the longest number of a column needs when its name is above it.
 pub(super) const COLUMN: f32 = 48.0;
+/// What a tool needs to show both of its limits in one line.
+pub(super) const BOTH: f32 = 222.0;
 const PLANS: &str = "Claude Code reports limits only on paid Claude plans such as Pro and Max, \
                      and only after its first answer.";
 
@@ -225,7 +227,7 @@ impl Bar {
     }
 
     pub(super) fn gauges(&mut self, ui: &mut Ui, scene: &mut Scene, tab: &Tab, tools: &[Gauge]) {
-        let both = ui.available_width() >= 222.0 * tools.len() as f32;
+        let both = ui.available_width() >= BOTH * tools.len() as f32;
         for gauge in tools {
             let theme = tokens(ui.ctx());
             let now = scene.now / 1000;

@@ -1174,6 +1174,7 @@ fn a_bar_of_any_width_says_why_nothing_comes() {
             says(&desktop, &format!("No statistics. {reason}"));
             assert!(!desktop.shows("CPU"), "{width} {usage}: there never was a number");
             assert_eq!(desktop.paints("Codex"), usage, "{width}: the limits do not depend on it");
+            assert!(!usage || width < 720 || desktop.paints("5h"), "{width} has room for both");
 
             shell.sends(&mut desktop, Report::Sample(sample(1)));
             assert!(!desktop.shows(reason));

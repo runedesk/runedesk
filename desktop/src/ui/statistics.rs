@@ -224,7 +224,12 @@ impl Statistics {
                 self.ask(scene, tab.connection);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let one_line = if has_tools { ONE_LINE_AND_LIMITS } else { ONE_LINE };
+                let one_line = match has_tools {
+                    // There are no shares that need room.
+                    _ if has_nothing => limits::BOTH * tools.len() as f32,
+                    true => ONE_LINE_AND_LIMITS,
+                    false => ONE_LINE,
+                };
                 if self.problem.is_some() && ui.available_width() < one_line + reason {
                     // The reason matters more than shares that are missing or old.
                     let width = limits::COLUMN * tools.len() as f32;
