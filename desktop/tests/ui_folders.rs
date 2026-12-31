@@ -132,6 +132,7 @@ fn a_folder_is_made_and_sessions_are_dragged_into_it() {
     desktop.type_text(" Home ");
     desktop.press(Key::Enter);
     desktop.wait_for("Home, folder, 0 sessions, open");
+    desktop.catch_up();
     assert_eq!(desktop.selected().as_deref(), Some("Home"));
 
     let home = middle(&desktop, "Home");

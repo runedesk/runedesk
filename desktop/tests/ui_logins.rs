@@ -346,10 +346,11 @@ fn a_secret_the_system_lost_is_asked_for_again() {
     desktop.click("Open revealed");
     desktop.click("Reveal");
     desktop.wait_for("no longer has this secret");
+    desktop.catch_up();
     desktop.click("Edit or replace");
     desktop.fill("Password", SECRET);
     desktop.click("Save login");
-    desktop.wait_for("Reveal");
+    desktop.catch_up();
     desktop.click("Reveal");
     desktop.wait_for(SECRET);
 }

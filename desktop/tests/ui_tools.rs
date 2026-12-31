@@ -15,7 +15,7 @@ use runedesk::metrics::{Report, Sample};
 use runedesk::model::{ForwardDirection, ForwardId, ForwardRule, SessionId, Theme};
 use runedesk::platform::paths::AppPaths;
 use runedesk::runtime::{Connect, Input, Progress};
-use runedesk::store::{Store, backups};
+use runedesk::store::Store;
 use server::tunnels::{Service, free_port, talk};
 use server::{PASSWORD, Server, USER};
 
@@ -263,9 +263,9 @@ fn a_forward_that_could_not_be_saved_stays_in_the_form() {
     desktop.click("New forward");
     desktop.fill("Port", "8080");
     desktop.fill("Its port", "80");
+    // Anything else that is still to be saved would fail as well, and say so.
+    desktop.catch_up();
     let database = AppPaths::at(desktop.home().to_owned()).database();
-    // The daily one would fail as well, and say so.
-    desktop.wait_until("the library has its backup", |_| !backups(&database).unwrap().is_empty());
     let other = rusqlite::Connection::open(&database).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     desktop.click("Save");

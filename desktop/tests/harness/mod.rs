@@ -19,7 +19,8 @@ use egui::{Key, Modifiers, SafeAreaInsets, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use runedesk::connector::connector;
-use runedesk::librarian::{self, OpenVault};
+use runedesk::librarian::{self, Desk, OpenVault};
+use runedesk::model::{Session, SessionDraft};
 use runedesk::platform::files::{Answer, Local, Pick};
 use runedesk::platform::fonts::{FindFonts, Found};
 use runedesk::platform::keyboard::{LockKeys, RawKeys};
@@ -29,7 +30,7 @@ use runedesk::platform::verify::{CanVerify, Verify, VerifyError};
 use runedesk::platform::window::ParentWindow;
 use runedesk::rdp::Operation;
 use runedesk::runtime::{Connect, Connections, Connector, Input, Mailbox, Progress};
-use runedesk::store::{ImportPlan, Library, SecretRef, Store};
+use runedesk::store::{ImportPlan, Library, SecretOwner, SecretRef, Store};
 use runedesk::ui::{App, Event, Now, OpenViewer, Services};
 use runedesk::updates::{Aftermath, Job, Update, Updates};
 use runedesk::vault::{Secret, SecretError, SecretStore};
@@ -129,6 +130,7 @@ pub struct Desktop {
     skipped: Arc<AtomicU64>,
     pub raw_keys: RawKeys,
     pub mailbox: Mailbox<Event>,
+    desk: Desk,
     directory: Option<tempfile::TempDir>,
     // Dropped after the window, which uses it.
     runtime: tokio::runtime::Runtime,
@@ -189,7 +191,7 @@ impl Desktop {
         let (inboxes, pickers) = (parts.inboxes.clone(), parts.pickers.clone());
         let own_pickers = parts.own_pickers.clone();
         let raw_keys = parts.raw_keys.clone();
-        let (hand_over, mailbox) = std::sync::mpsc::channel();
+        let (hand_over, handed_over) = std::sync::mpsc::channel();
         let mut builder = Harness::builder()
             .with_size(options.size)
             .with_pixels_per_point(options.scale)
@@ -202,11 +204,12 @@ impl Desktop {
         let mut window = builder.build_eframe(move |context| {
             context.egui_ctx.set_embed_viewports(false);
             let services = parts.services(context.egui_ctx.clone());
-            hand_over.send(services.mailbox.clone()).unwrap();
+            hand_over.send((services.mailbox.clone(), services.desk.clone())).unwrap();
             App::new(&context.egui_ctx, services)
         });
         window.input_mut().safe_area_insets = Some(options.covered);
         window.run_ok();
+        let (mailbox, desk) = handed_over.recv().unwrap();
         let mut desktop = Self {
             window,
             connects,
@@ -215,7 +218,8 @@ impl Desktop {
             own_pickers,
             skipped,
             raw_keys,
-            mailbox: mailbox.recv().unwrap(),
+            mailbox,
+            desk,
             directory: Some(directory),
             runtime,
         };
@@ -811,13 +815,32 @@ impl Desktop {
         self.click("Continue");
     }
 
-    /// Draws until the file says what `done` looks for, and returns all of it.
+    /// Waits until the library has done everything that it was asked, and the window knows.
+    /// It works in order, so the answer to one more question comes last.
+    pub fn catch_up(&mut self) {
+        let nobody = Session {
+            id: "nobody".into(),
+            fields: SessionDraft::new().fields,
+            forwards: Vec::new(),
+            last_used_at: None,
+            created_at: NOW,
+            updated_at: NOW,
+            missing_credential: None,
+        };
+        let owner = SecretOwner::SessionPassword(nobody.id.clone());
+        assert!(self.runtime.block_on(self.desk.secret(nobody, owner)).is_err());
+        self.window.run_ok();
+    }
+
+    /// Draws until the file says what `done` looks for and the window knows it too. Returns
+    /// all that is saved.
     pub fn wait_until_saved(&mut self, what: &str, done: impl Fn(&Library) -> bool) -> Library {
         let started = Instant::now();
         loop {
             self.window.run_ok();
             let saved = self.saved();
             if done(&saved) {
+                self.catch_up();
                 return saved;
             }
             assert!(started.elapsed() < PATIENCE, "waited too long until {what} was saved");
